@@ -11,6 +11,23 @@ from desktop.interruption import intended_interruption
 
 
 class NeuralSpeechTests(unittest.TestCase):
+    def test_fractional_frame_echo_delay_and_misaligned_reference(self):
+        from desktop.voice_evidence import aligned_identity
+        rng=np.random.default_rng(18)
+        ref=rng.normal(0,.06,96000).astype('f')
+        near=np.zeros_like(ref)
+        near[18000:76000]=rng.normal(0,.016,58000)
+        for offset in (0,24,144,240,-90,-480,480):
+            with self.subTest(offset=offset):
+                delayed=np.roll(ref,offset)
+                if offset>0:delayed[:offset]=0
+                elif offset<0:delayed[offset:]=0
+                mixed=near+.3*delayed
+                actual=aligned_identity((mixed,ref),near,True)
+                np.testing.assert_allclose(actual,near[19*480:177*480],atol=1e-6)
+        self.assertIsNone(aligned_identity((near,ref[:-1]),near,True))
+        self.assertIsNone(aligned_identity((near+.3*np.roll(ref,900),ref),near,True))
+
     def test_distorted_match_retry_requires_consistent_playback_echo(self):
         from desktop.voice_evidence import aligned_identity
         rng=np.random.default_rng(102)

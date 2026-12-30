@@ -7,10 +7,32 @@ No samples or transcripts are retained by this module.
 import numpy as np
 
 
+def _refine_delay(mic, reference):
+    """Correct sub-frame render delay on the verification worker only."""
+    # WASAPI timing is rounded to a block. A small acoustic propagation
+    # delay can still leave the reference dozens of samples out of phase.
+    # Bound correlation to one second around the loudest playback region.
+    width=min(len(reference),48000)
+    energies=np.sum(reference.reshape(-1,480)**2,axis=1)
+    start=int(np.clip(480*energies.argmax()-width//2,0,len(reference)-width))
+    x=mic[start:start+width]
+    y=reference[start:start+width]
+    size=1 << (2*width-1).bit_length()
+    corr=np.fft.irfft(np.fft.rfft(x,size)*np.fft.rfft(y,size).conj(),size)
+    peak=np.concatenate((corr[-480:],corr[:481]))
+    lag=int(peak.argmax())-480
+    if not lag or peak.max()<=max(0.,corr[0])*1.05:
+        return reference
+    shifted=np.zeros_like(reference)
+    if lag>0:shifted[lag:]=reference[:-lag]
+    else:shifted[:lag]=reference[-lag:]
+    return shifted
+
+
 def aligned_identity(raw, cleaned, require_echo=False):
     """Exclude playback-only pre-roll and endpoint silence from the voiceprint."""
     raw, reference = raw
-    if len(raw)!=len(cleaned) or len(raw)<48000*.65 or len(raw)%480:
+    if len(raw)!=len(cleaned) or len(reference)!=len(raw) or len(raw)<48000*.65 or len(raw)%480:
         return None
     levels=np.sqrt(np.mean(cleaned.reshape(-1,480)**2,axis=1))
     active=np.flatnonzero(levels>max(.0002,float(levels.max())*.06))
@@ -21,7 +43,8 @@ def aligned_identity(raw, cleaned, require_echo=False):
     if power>1e-6:
         # Only retry a badly distorted voiceprint if several independent
         # frames demonstrate the same direct speaker-to-mic echo path.
-        ref=reference.reshape(-1,480)
+        aligned=_refine_delay(raw,reference)
+        ref=aligned.reshape(-1,480)
         mic=raw.reshape(-1,480)
         energy=np.sum(ref*ref,axis=1)
         cross=np.sum(ref*mic,axis=1)
@@ -29,10 +52,13 @@ def aligned_identity(raw, cleaned, require_echo=False):
         coherent=(energy>.0001)&(cross**2>.85*energy*np.sum(mic*mic,axis=1))&(gains>.01)&(gains<2)
         gain=float(np.median(gains[coherent])) if coherent.sum()>=12 else 0.
         if gain and np.sum(coherent & (abs(gains-gain)<gain*.2))>=12:
-            raw=raw-reference*gain
-            # The AEC may have erased the opening syllable. Preserve the
-            # full restored phrase and let speaker.prepare_audio trim it.
-            return raw
+            raw=raw-aligned*gain
+            # Use restored energy for boundaries. The AEC may have erased
+            # the opening syllable or mistaken playback for a long pre-roll.
+            rms=np.sqrt(np.mean(raw.reshape(-1,480)**2,axis=1))
+            voiced=np.flatnonzero(rms>max(.0001,float(rms.max())*.015))
+            if not len(voiced):return None
+            return raw[max(0,voiced[0]-18)*480:(voiced[-1]+19)*480]
         if require_echo:return None
         gain=float(raw@reference)/power
         if 0<gain<2:raw=raw-reference*gain

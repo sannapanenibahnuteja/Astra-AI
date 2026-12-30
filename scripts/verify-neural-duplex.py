@@ -15,7 +15,7 @@ def speech(text, voice='kokoro-adam'):
     return wav_samples(render(text,voice))
 
 
-def paced_check(voice, signal, expected, short=False):
+def paced_check(voice, signal, expected, short=False, offset_samples=0):
     """Only replace the sound card. Clock the real callback and playback at 10 ms."""
     import threading
     from collections import deque
@@ -40,6 +40,12 @@ def paced_check(voice, signal, expected, short=False):
         print('Synthetic voice',result.get('state'),result.get('similarity'),len(samples),flush=True)
         return result
     voice._match_speaker=measure_match
+    decode=voice._decode_interruption
+    def measure_decode(turn,partial):
+        result=decode(turn,partial)
+        print('Synthetic transcript',result,flush=True)
+        return result
+    voice._decode_interruption=measure_decode
     def measure(turn,partial=False):
         before=time.monotonic()
         result=authorize(turn,partial)
@@ -50,6 +56,7 @@ def paced_check(voice, signal, expected, short=False):
     engine.worker.start()
     player=threading.Thread(target=engine.play,args=(data,voice._cancel,voice._speech_interrupted))
     delay=deque([np.zeros(BLOCK,np.float32) for _ in range(6)])
+    tail=np.zeros(offset_samples,np.float32)
     timing=SimpleNamespace(outputBufferDacTime=.06,inputBufferAdcTime=0.)
     try:
         player.start()
@@ -59,7 +66,9 @@ def paced_check(voice, signal, expected, short=False):
             time.sleep(.002)
         start=time.monotonic()
         for idx in range(2000):
-            mic=.30*delay.popleft()
+            delayed=np.concatenate((tail,delay.popleft()))
+            mic=.30*delayed[:BLOCK]
+            tail=delayed[BLOCK:]
             offset=idx*BLOCK-2*RATE
             if 0<=offset<len(signal):
                 part=signal[offset:offset+BLOCK]
@@ -85,6 +94,7 @@ def paced_check(voice, signal, expected, short=False):
         assert engine.interruptions==int(expected)
     finally:
         voice._match_speaker=match
+        voice._decode_interruption=decode
         engine.close()
         player.join(1)
         voice.finish_response('paced')
@@ -159,6 +169,8 @@ def main():
         paced_check(voice,speech(phrase),True,short=True)
         paced_check(voice,creak+taps,False)
         paced_check(voice,speech(phrase),True)
+        paced_check(voice,speech(phrase),True,offset_samples=144)
+        paced_check(voice,speech(phrase,'kokoro-bella'),False,offset_samples=144)
         for name,signal in [('chair',creak),('desk',taps),('combined',creak+taps)]:
             for state,reference in [('generation',None),('playback',playback)]:
                 print(name,state,flush=True)
