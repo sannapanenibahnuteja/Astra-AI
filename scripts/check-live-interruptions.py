@@ -7,13 +7,49 @@ import tkinter as tk
 from tkinter import ttk
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from desktop.runtime import Runtime
+from desktop.voice import Voice
+from desktop.interruption import reply_stop_control
+from desktop.voice_triggers import split_wake
+from unittest.mock import patch
+
+
+class DiagnosticVoice(Voice):
+    """Collect bounded numeric evidence only in this opt-in test process."""
+    def __init__(self, stats):
+        super().__init__()
+        self.stats=stats
+        self.match_rows=[]
+
+    def _match_speaker(self, audio, rate, target=None):
+        result=super()._match_speaker(audio,rate,target)
+        row={k:result[k] for k in ('similarity','threshold','speech_seconds') if k in result}
+        row['matched']=result.get('state')=='matched'
+        self.match_rows.append(row)
+        return result
+
+    def _decode_interruption(self,turn,partial):
+        result=super()._decode_interruption(turn,partial)
+        if result:
+            text=result.get('text','')
+            self.stats['decoded_stop']=bool(split_wake(text)[0] and reply_stop_control(text))
+            self.stats['review']=bool(result.get('needs_review',True))
+        return result
+
+    def close(self):
+        engine=self._duplex
+        if engine:
+            self.stats.update(frames=engine.dsp_frames,signal=engine.input_signal_frames,
+                              glitches=engine.stream_glitches,turns=engine.turn_serial,
+                              pending=engine.pending_verifications)
+        self.stats['matches']=self.match_rows[-8:]
+        super().close()
 
 runtime=Runtime()
 # The user chooses an enrolled profile for this isolated test only.
 runtime._voice.speaker_enabled=True
 runtime._voice.audio_options['audio_verified_interruptions']=True
 root=tk.Tk()
-root.title('Bob · Test hands-free interruptions')
+root.title('Bob · Voice and playback diagnostic')
 root.geometry('730x420')
 root.configure(bg='#101217')
 root.attributes('-topmost',True)
@@ -30,13 +66,14 @@ picker.pack()
 if people:picker.current(0)
 buttons=tk.Frame(root,bg='#101217')
 buttons.pack(pady=16)
-def complete(stage,result,error):
+def complete(stage,result,error,stats):
     for button in buttons.winfo_children():button.configure(state='normal')
     picker.configure(state='readonly')
     if error:
-        report[stage]={'passed':False,'error':'Audio check incomplete'}
+        report[stage]={'passed':False,'error':stats.pop('failure','Audio check incomplete')}
     else:
         report[stage]={key:result[key] for key in ('passed','stopped','reason','seconds')}
+    report[stage]['diagnostic']=stats
     output=Path(__file__).resolve().parents[1]/'.cache/current-upgrade/live-results.json'
     output.parent.mkdir(parents=True,exist_ok=True)
     output.write_text(json.dumps(report),encoding='utf-8')
@@ -56,13 +93,19 @@ def start(stage):
     for button in buttons.winfo_children():button.configure(state='disabled')
     status.set('Preparing the local models. Wait for Bob to start talking…')
     def run():
-        try:result=runtime.test_interruption(owner,stage)
-        except Exception as error:root.after(0,complete,stage,None,str(error));return
-        root.after(0,complete,stage,result,None)
+        stats={}
+        try:
+            with patch('desktop.live_check.Voice',lambda:DiagnosticVoice(stats)):
+                result=runtime.test_interruption(owner,stage)
+        except Exception as error:
+            stats['failure']=type(error).__name__
+            root.after(0,complete,stage,None,str(error),stats)
+            return
+        root.after(0,complete,stage,result,None,stats)
     threading.Thread(target=run,daemon=True).start()
 picker.bind('<<ComboboxSelected>>',lambda _:report.clear())
 for stage,title in [('noise','1. Test room noise'),('voice','2. Test my voice')]:
     ttk.Button(buttons,text=title,command=lambda s=stage:start(s)).pack(side='left',padx=10)
 label(textvariable=status,font=('Segoe UI',12))
-label('No commands run. No audio or transcripts are saved.',font=('Segoe UI',10))
+label('Only results, match scores and signal statistics are saved. No commands run.',font=('Segoe UI',10))
 root.mainloop()
