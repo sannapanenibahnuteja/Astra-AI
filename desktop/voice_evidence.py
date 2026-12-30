@@ -7,7 +7,7 @@ No samples or transcripts are retained by this module.
 import numpy as np
 
 
-def aligned_identity(raw, cleaned):
+def aligned_identity(raw, cleaned, require_echo=False):
     """Exclude playback-only pre-roll and endpoint silence from the voiceprint."""
     raw, reference = raw
     if len(raw)!=len(cleaned) or len(raw)<48000*.65 or len(raw)%480:
@@ -19,9 +19,24 @@ def aligned_identity(raw, cleaned):
     # alignment must never increase the voiceprint's playback contamination.
     power=float(reference@reference)
     if power>1e-6:
-        gain=float(raw@reference)/power
-        if 0<gain<2:
+        # Only retry a badly distorted voiceprint if several independent
+        # frames demonstrate the same direct speaker-to-mic echo path.
+        ref=reference.reshape(-1,480)
+        mic=raw.reshape(-1,480)
+        energy=np.sum(ref*ref,axis=1)
+        cross=np.sum(ref*mic,axis=1)
+        gains=cross/np.maximum(energy,1e-9)
+        coherent=(energy>.0001)&(cross**2>.85*energy*np.sum(mic*mic,axis=1))&(gains>.01)&(gains<2)
+        gain=float(np.median(gains[coherent])) if coherent.sum()>=12 else 0.
+        if gain and np.sum(coherent & (abs(gains-gain)<gain*.2))>=12:
             raw=raw-reference*gain
+            # The AEC may have erased the opening syllable. Preserve the
+            # full restored phrase and let speaker.prepare_audio trim it.
+            return raw
+        if require_echo:return None
+        gain=float(raw@reference)/power
+        if 0<gain<2:raw=raw-reference*gain
+    elif require_echo:return None
     return raw[max(0,active[0]-8)*480:(active[-1]+9)*480]
 
 

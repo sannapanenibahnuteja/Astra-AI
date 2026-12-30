@@ -59,6 +59,6 @@ export default function AudioIntelligencePanel({ draft, setDraft, invoke }) {
     {Object.entries(status?.audio_quality?.latency_ms || {}).map(([key, row]) => <p className="field-help" key={key}>{key.replaceAll('_', ' ')}: {Math.round(row.mean)} ms average · {row.samples} samples</p>)}
     <p className="field-help">Actions completed: {status?.quality?.counts?.actions_completed || 0} · tool failures: {status?.quality?.counts?.tool_failures || 0} · verified interruptions: {status?.quality?.counts?.verified_interruptions || 0}</p>
     <button type="button" className="text-button" onClick={async () => setStatus(await invoke('reset_conversation_metrics'))}>Reset session diagnostics</button>
-    <button type="button" className="text-button" onClick={() => setDraft(current => ({ ...current, voice_pause_profiles: {} }))}>Forget learned speaking pauses</button>
+    <button type="button" className="text-button" aria-pressed={!!draft.forgetPauses} onClick={() => setDraft(current => ({ ...current, forgetPauses: !current.forgetPauses }))}>{draft.forgetPauses ? 'Pauses will be forgotten when you save · Undo' : 'Forget learned speaking pauses'}</button>
   </section>;
 }

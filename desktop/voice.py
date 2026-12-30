@@ -232,6 +232,17 @@ class Voice:
             if self._process and self._process.poll() is None:self._process.terminate()
         return True
 
+    def listening_pause_ms(self):
+        base=getattr(self,'turn_pause_ms',650)
+        if not self.speaker_enabled or not self.audio_options.get('audio_pause_learning'):
+            return base
+        owner=self.speaker_focus
+        if not owner or owner=='*':
+            owner=getattr(self.speaker,'active',None)
+        if owner not in getattr(self.speaker,'profiles',{}):
+            return base
+        return self.pause_model.pause(owner,base)
+
     def _ensure_duplex(self):
         if not self._hold or self._duplex_failed:
             return None
@@ -247,7 +258,7 @@ class Voice:
                 engine.microphone_calibration = dict(self.microphone_calibration)
                 engine.verify_interrupt = self._focus_accept if self.speaker_enabled else None
                 self.configure_interruptions(engine)
-                engine.detector.quiet_frames = getattr(self,'turn_pause_ms',650)//10
+                engine.detector.quiet_frames = self.listening_pause_ms()//10
                 engine.detector.adaptive = True
                 if self.audio_options['audio_streaming_preview']:
                     from desktop.streaming_asr import PreviewWorker
@@ -389,12 +400,13 @@ class Voice:
         if raw is not None:
             turn.stop_identity_audio=None
             if (match.get('state')=='unknown' and not match.get('mixed_speaker_evidence')
-                    and match.get('similarity',0.)>=.3 and len(raw[0])==len(turn.speaker)):
+                    and len(raw[0])==len(turn.speaker)):
                 from desktop.voice_evidence import aligned_identity
-                evidence=aligned_identity(raw,turn.speaker)
-                if evidence is None:return False
-                match=self._match_speaker(evidence,48000,owner)
-                alternate=True
+                require_echo=match.get('similarity',0.)<.3
+                evidence=aligned_identity(raw,turn.speaker,require_echo=require_echo)
+                if evidence is not None and (not require_echo or interruption_speech(evidence,room_mode)):
+                    match=self._match_speaker(evidence,48000,owner)
+                    alternate=True
         if (signature!=self._speaker_signature() or match.get('state')!='matched' or match.get('profile_id')!=owner):
             self.metrics.event('interrupt_speaker_rejected')
             self._update(interruption_state='ignored', interruption_reason='Reply continues: the selected saved voice did not match.')
@@ -983,7 +995,7 @@ class Voice:
                             silence = 0
                         else:
                             silence += .05
-                        pause = 1800 if enrollment is not None or identity_test else natural_pause_ms(getattr(self,'turn_pause_ms',650), voiced)
+                        pause = 1800 if enrollment is not None or identity_test else natural_pause_ms(self.listening_pause_ms(), voiced)
                         if enrollment is None and silence >= pause/1000:
                             break
             if not started and not self._cancel.is_set():

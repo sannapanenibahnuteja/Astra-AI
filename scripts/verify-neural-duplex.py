@@ -15,6 +15,82 @@ def speech(text, voice='kokoro-adam'):
     return wav_samples(render(text,voice))
 
 
+def paced_check(voice, signal, expected, short=False):
+    """Only replace the sound card. Clock the real callback and playback at 10 ms."""
+    import threading
+    from collections import deque
+    from types import SimpleNamespace
+    from desktop.interruption import reply_stop_control
+    data=render('Here are some ideas for your weekend. You can visit the museum or go for a walk. '
+                'Take a break and spend a quiet afternoon with a friend.'+
+                ('' if short else ' There is still time to see a new exhibition and have dinner afterwards.'),'kokoro-emma')
+    engine=DuplexAudio(lambda:voice._barge_in(engine),voice._update,voice.audio_options)
+    voice._duplex=engine
+    voice._speech_interrupted.clear()
+    voice.begin_response('paced')
+    voice.on_interrupt=lambda permit:voice.consume_interrupt(permit,'paced')
+    voice.configure_interruptions(engine)
+    engine.verify_interrupt=voice._focus_accept
+    engine.detector.quiet_frames=voice.listening_pause_ms()//10
+    engine.detector.adaptive=True
+    authorize=engine.authorize_interrupt
+    match=voice._match_speaker
+    def measure_match(samples,rate,owner):
+        result=match(samples,rate,owner)
+        print('Synthetic voice',result.get('state'),result.get('similarity'),len(samples),flush=True)
+        return result
+    voice._match_speaker=measure_match
+    def measure(turn,partial=False):
+        before=time.monotonic()
+        result=authorize(turn,partial)
+        print('candidate',turn.serial,'endpoint',round(before-engine.play_started,2),
+              'verification',round(time.monotonic()-before,2),'accepted',result,flush=True)
+        return result
+    engine.authorize_interrupt=measure
+    engine.worker.start()
+    player=threading.Thread(target=engine.play,args=(data,voice._cancel,voice._speech_interrupted))
+    delay=deque([np.zeros(BLOCK,np.float32) for _ in range(6)])
+    timing=SimpleNamespace(outputBufferDacTime=.06,inputBufferAdcTime=0.)
+    try:
+        player.start()
+        start=time.monotonic()
+        while engine.play_done.is_set():
+            if not player.is_alive() or time.monotonic()-start>3:raise RuntimeError('No playback')
+            time.sleep(.002)
+        start=time.monotonic()
+        for idx in range(2000):
+            mic=.30*delay.popleft()
+            offset=idx*BLOCK-2*RATE
+            if 0<=offset<len(signal):
+                part=signal[offset:offset+BLOCK]
+                mic[:len(part)]+=.45*part
+            output=np.zeros((BLOCK,2),np.float32)
+            engine._audio(mic[:,None],output,BLOCK,timing,None)
+            delay.append(output[:,0].copy())
+            if engine.error:raise RuntimeError(engine.error)
+            if engine.play_done.is_set():break
+            time.sleep(max(0.,start+(idx+1)*.01-time.monotonic()))
+        player.join(1)
+        if player.is_alive() or engine.error or engine.dsp_frames<200:raise RuntimeError('Incomplete playback')
+        if expected:
+            print('Verification',voice.status().get('interruption_reason'),engine.turn_serial,
+                  engine.pending_verifications,engine.rejected_acoustic_turns,flush=True)
+            turn=engine.utterances.get(timeout=2)
+            assert reply_stop_control(turn.recognition['result']['text'])
+            assert engine.position==0 and voice._speech_interrupted.is_set()
+        else:
+            assert engine.position==len(engine.samples)>0 and not engine.pending_verifications
+            assert not voice._speech_interrupted.is_set() and engine.utterances.empty()
+        print('Paced callback',engine.dsp_frames,'frames, stops',engine.interruptions,flush=True)
+        assert engine.interruptions==int(expected)
+    finally:
+        voice._match_speaker=match
+        engine.close()
+        player.join(1)
+        voice.finish_response('paced')
+        voice._duplex=None
+
+
 def replay(voice, signal, playback):
     size=(len(signal)//BLOCK+401)*BLOCK
     far=np.resize(playback,size)*.24 if playback is not None else np.zeros(size,np.float32)
@@ -80,6 +156,9 @@ def main():
         phase=2*np.pi*np.cumsum(490+150*np.sin(11*t)+32*np.sin(73*t))/RATE
         creak=((np.sin(phase)+.23*np.sin(2*phase))*.22*np.maximum(0,np.sin(8*t))).astype(np.float32)
         taps=(.7*np.exp(-55*(t%.29))*np.sin(2*np.pi*166*t)).astype(np.float32)
+        paced_check(voice,speech(phrase),True,short=True)
+        paced_check(voice,creak+taps,False)
+        paced_check(voice,speech(phrase),True)
         for name,signal in [('chair',creak),('desk',taps),('combined',creak+taps)]:
             for state,reference in [('generation',None),('playback',playback)]:
                 print(name,state,flush=True)

@@ -222,6 +222,7 @@ class DuplexAudio:
         self.interruptions = self.completed_turns = 0
         self.rejected_acoustic_turns = 0
         self.raw_rms = self.clean_rms = 0.
+        self.input_signal_frames = 0
         self.stream = None
         self.detector = TurnDetector()
         self.verify_interrupt = None
@@ -455,6 +456,8 @@ class DuplexAudio:
                     offset=min(len(self.render_history)-1,round(delay/10))
                     self.stop_preroll.append((near.copy(),self.render_history[-1-offset]))
                 self.raw_rms = float(np.sqrt(np.mean(near * near)))
+                if .00002 < self.raw_rms < 1.:
+                    self.input_signal_frames += 1
                 self.clean_rms = float(np.sqrt(np.mean(clean * clean)))
                 # Normalize only the VAD input. Keep AEC/reference and captured
                 # audio at their original scale; do not amplify the echo path.

@@ -11,6 +11,18 @@ from desktop.interruption import intended_interruption
 
 
 class NeuralSpeechTests(unittest.TestCase):
+    def test_distorted_match_retry_requires_consistent_playback_echo(self):
+        from desktop.voice_evidence import aligned_identity
+        rng=np.random.default_rng(102)
+        ref=rng.normal(0,.04,RATE).astype(np.float32)
+        near=self.signal()
+        near[:9600]=0
+        self.assertIsNone(aligned_identity((near,ref),near,require_echo=True))
+        self.assertIsNone(aligned_identity((near,ref*0),near,require_echo=True))
+        mixed=near+.3*ref
+        cleaned=aligned_identity((mixed,ref),near,require_echo=True)
+        np.testing.assert_allclose(cleaned[-24000:],near[-24000:],atol=1e-6)
+
     def test_short_impacts_and_high_squeal_veto_even_if_neural_vad_misfires(self):
         t = np.arange(RATE, dtype=np.float32) / RATE
         squeal = .14*np.sin(2*np.pi*(680*t+90*t*t))
@@ -168,6 +180,28 @@ class RuntimeLearningBoundaryTests(unittest.TestCase):
         self.assertEqual(result['text'],'open calculator')
         self.assertEqual(self.runtime._voice.pause_model.profiles['owner']['count'],1)
         self.assertNotIn('_speaking_pauses',result)
+
+    def test_timing_reloaded_only_for_matching_profile_and_natural_mode(self):
+        self.listen('Hey Bob open calculator')
+        voice=self.runtime._voice
+        self.assertEqual(voice.listening_pause_ms(),885)
+        voice.speaker_focus='other'
+        self.assertEqual(voice.listening_pause_ms(),650)
+        voice.speaker_focus='owner'
+        voice.turn_pause_ms=1200
+        self.assertEqual(voice.listening_pause_ms(),1200)
+        voice.turn_pause_ms=650
+        voice.audio_options['audio_pause_learning']=False
+        self.assertEqual(voice.listening_pause_ms(),650)
+
+    def test_unrelated_save_preserves_timing_and_reset_clears_it(self):
+        self.listen('Hey Bob open calculator')
+        with patch.object(self.runtime._voice,'configure'):
+            saved=self.runtime.save_settings({'turn_pause_ms':650})
+            self.assertEqual(saved['voice_pause_profiles']['owner']['count'],1)
+            self.runtime.save_settings({'voice_pause_profiles':{}})
+            self.assertEqual(self.runtime._voice.pause_model.profiles,{})
+            self.assertEqual(self.runtime._store.settings()['voice_pause_profiles'],{})
 
     def test_learning_off_prevents_update(self):
         self.runtime._voice.audio_options['audio_pause_learning']=False

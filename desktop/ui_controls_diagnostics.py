@@ -373,10 +373,12 @@ def verify(window, runtime, state):
         called('neural_voice_setup', lambda: click('Set up neural voice'))
         click('Reset traits to this personality')
         called('choose_project', lambda: click('Browse for a folder'))
+        wait("[...document.querySelectorAll('label')].find(l=>l.textContent.startsWith('Project folder')).querySelector('input').value === "+json.dumps(str(runtime._store.root)))
         window.evaluate_js("window.fixtureInput('Conversation mode','fast')")
+        wait("[...document.querySelectorAll('label')].find(l=>l.textContent.startsWith('Conversation mode')).querySelector('select').value === 'fast'")
         called('save_settings', lambda: click('Save settings'))
         wait("document.querySelector('.notice')?.textContent.includes('Settings saved')")
-        assert runtime._store.settings()['conversation_mode'] == 'fast'
+        assert runtime._store.settings()['conversation_mode'] == 'fast', 'Fast conversation mode did not persist'
         wait("[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Save settings' && !b.disabled)")
         window.evaluate_js("window.fixtureInput('Noise suppression','2');window.fixtureInput('Action autonomy','2')")
         called('save_settings',lambda: click('Save settings'))

@@ -23,6 +23,7 @@ export default function SpeakerPanel({ invoke, busy, setNotice, draft, setDraft 
   const [owner, setOwner] = useState('');
   async function check(stage) {
     setTesting(stage);
+    setResults(previous => stage === 'noise' ? {} : { noise: previous.noise });
     try {
       const result = await invoke('test_interruption', owner || profile.active || profile.profiles[0].id, stage);
       setResults(previous => ({ ...previous, [stage]: result }));
@@ -59,7 +60,7 @@ export default function SpeakerPanel({ invoke, busy, setNotice, draft, setDraft 
         {profile.profiles.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
       </select>
       {['noise', 'voice'].map(stage => <div key={stage}>
-        <p>{stage === 'noise' ? '1. Tap the table or cough. The sample should keep playing.' : '2. Say “Hey Bob, please stop talking.” The sample should stop.'}</p>
+        <p>{stage === 'noise' ? '1. Shift in your chair, tap the table or cough. Bob should keep speaking.' : '2. During the first sentence, say “Hey Bob, please stop talking.” Bob should stop after checking your voice.'}</p>
         <button type="button" disabled={busy || recording || !!testing} className="secondary-button" onClick={() => check(stage)}>{testing === stage ? 'Preparing or playing…' : stage === 'noise' ? 'Test room noise' : 'Test my interruption'}</button>
         {results[stage] && <p role="status">{results[stage].passed ? 'Passed' : 'Try again'} · {results[stage].device} · {results[stage].stopped ? 'Playback stopped.' : 'Playback continued.'} {!results[stage].passed && (results[stage].reason || 'Move closer and speak earlier in the sample.')}</p>}
       </div>)}

@@ -603,6 +603,10 @@ class Runtime:
         for key in ("voice_enabled", "wake_enabled", "greeting_enabled", "auto_listen", "speaker_enabled", "stream_voice", "location_enabled", "conversation_memory"):
             if key in values and not isinstance(values[key], bool):
                 raise ValueError(f"Invalid {key}.")
+        # A settings form can be older than the last verified turn. Only an
+        # explicit reset may replace the current per-speaker timing data.
+        if values.get('voice_pause_profiles') != {}:
+            values={**values,'voice_pause_profiles':dict(self._voice.pause_model.profiles)}
         result = self._store.save_settings(values)
         if self._voice.transcription_model != result['transcription_model']:
             with self._voice._model_lock:
@@ -620,12 +624,11 @@ class Runtime:
         if self._voice._duplex:
             self._voice._duplex.options['audio_fast_barge_in']=result['audio_fast_barge_in']
             self._voice.configure_interruptions(self._voice._duplex)
-        if self._voice._duplex:
-            self._voice._duplex.detector.quiet_frames = result['turn_pause_ms']//10
         self._voice.configure(result["wake_enabled"])
         self._voice.speaker_enabled = result['speaker_enabled']
         self._voice.speaker_focus = result['speaker_focus']
         if self._voice._duplex:
+            self._voice._duplex.detector.quiet_frames=self._voice.listening_pause_ms()//10
             self._voice._duplex.turn_serial += 1
             self._voice._duplex.verify_interrupt = self._voice._focus_accept if result['speaker_enabled'] else None
         self._voice.speaker.threshold = .75 if result['speaker_match_mode'] == 'strict' else .65
@@ -1390,7 +1393,14 @@ class Runtime:
         self._mail.sessions.clear()
         self._voice.last_speaker = {'state':'not_enrolled'}
         self._voice._update(speaker=self._voice.last_speaker)
-        return self._voice.speaker.clear(identity)
+        status=self._voice.speaker.clear(identity)
+        learned=self._voice.pause_model.profiles
+        if identity is None:learned.clear()
+        else:learned.pop(identity,None)
+        self._store.save_settings({'voice_pause_profiles':dict(learned)})
+        if self._voice._duplex:
+            self._voice._duplex.detector.quiet_frames=self._voice.listening_pause_ms()//10
+        return status
 
     def enroll_speaker(self, name, identity=None):
         if self._job and not self._job['done']: raise ValueError('Wait for Bob to finish before enrollment.')

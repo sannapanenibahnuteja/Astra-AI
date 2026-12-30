@@ -33,15 +33,19 @@ buttons.pack(pady=16)
 def complete(stage,result,error):
     for button in buttons.winfo_children():button.configure(state='normal')
     picker.configure(state='readonly')
-    if error:status.set(error);return
-    report[stage]={key:result[key] for key in ('passed','stopped','reason','seconds')}
+    if error:
+        report[stage]={'passed':False,'error':'Audio check incomplete'}
+    else:
+        report[stage]={key:result[key] for key in ('passed','stopped','reason','seconds')}
     output=Path(__file__).resolve().parents[1]/'.cache/current-upgrade/live-results.json'
     output.parent.mkdir(parents=True,exist_ok=True)
     output.write_text(json.dumps(report),encoding='utf-8')
+    if error:status.set(error);return
     status.set(' · '.join(k.title()+(' passed' if v['passed'] else ' failed') for k,v in report.items())+'\n'+
                ('Now click Test my voice.' if stage=='noise' and result['passed'] else result['reason'] or 'No verified speech detected.'))
 def start(stage):
     if not people:return
+    if stage=='noise':report.clear()
     owner=people[picker.current()]['id']
     picker.configure(state='disabled')
     for button in buttons.winfo_children():button.configure(state='disabled')
@@ -51,6 +55,7 @@ def start(stage):
         except Exception as error:root.after(0,complete,stage,None,str(error));return
         root.after(0,complete,stage,result,None)
     threading.Thread(target=run,daemon=True).start()
+picker.bind('<<ComboboxSelected>>',lambda _:report.clear())
 for stage,title in [('noise','1. Test room noise'),('voice','2. Test my voice')]:
     ttk.Button(buttons,text=title,command=lambda s=stage:start(s)).pack(side='left',padx=10)
 label(textvariable=status,font=('Segoe UI',12))

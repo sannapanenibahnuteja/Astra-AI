@@ -9,6 +9,14 @@ Open Bob.exe and keep its _internal folder beside it. Try typing “Open Calcula
 3. Start voice again. Ask “Hey Bob, tell me a short story.” Try the stop phrase halfway through. In strict wake mode, if Bob misses a request, repeat the entire request including “Hey Bob” during the retry.
 4. For quicker replies, use small.en on this PC. Bob can start speaking complete sentences while a compatible chat reply is still being generated. The room setting can adapt to changing noise. A quiet room still requires a deliberate spoken interruption.
 
+### Personal speaking pace
+
+Choose Natural timing and turn on **Learn my speaking pauses**. Speak normally, including short pauses within a sentence. Bob learns only from accepted, confident requests by a recognized speaker. He saves small timing statistics when you end the session and uses them the next time the same profile is selected. Other timing choices take priority. Learning cannot change who may interrupt.
+
+Turn learning off to ignore those timings. To remove them, choose **Forget learned speaking pauses** and save. You can undo the reset before saving. Removing a voice profile also removes its learned timing.
+
+If the sound check reports no microphone signal, check mute and the Windows default input device. For the voice test, say the full stop phrase during the first sentence. A different request that stops playback does not pass that test.
+
 ## What changed and how to test it
 
 * **Voice** — Enable recognition, select a saved profile and enable verified interruptions. Ask for a story. Tap the table and cough. The reply should continue. Say “Hey Bob, please stop talking.” Bob checks the saved voice and the full phrase before stopping. A new short-phrase recovery path can check the original microphone signal in memory when echo cancellation distorts the voiceprint. It cannot unlock other commands. Recognition is approximate. Pause learning and memory can be turned off in Settings.
