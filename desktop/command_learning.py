@@ -45,7 +45,9 @@ def safe_plan(plan):
 class CommandLearning:
     def __init__(self,store):self.store=store
     def _schema(self,db):
-        db.execute('CREATE TABLE IF NOT EXISTS voice_shortcuts(scope TEXT, phrase TEXT, fingerprint TEXT, plan TEXT, uses INTEGER DEFAULT 0, updated REAL, PRIMARY KEY(scope,phrase))')
+        db.execute('CREATE TABLE IF NOT EXISTS voice_shortcuts(scope TEXT, phrase TEXT, fingerprint TEXT, plan TEXT, uses INTEGER DEFAULT 0, updated REAL, successes INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,phrase))')
+        if 'successes' not in {r['name'] for r in db.execute('PRAGMA table_info(voice_shortcuts)')}:
+            db.execute('ALTER TABLE voice_shortcuts ADD COLUMN successes INTEGER NOT NULL DEFAULT 0')
     def learn(self,scope,text,plan):
         fingerprint=key(text);plan=safe_plan(plan)
         if not fingerprint or plan is None:return False
@@ -58,8 +60,10 @@ class CommandLearning:
         if plan['action']=='open' and not set(re.findall(r'\w+',plan['target'].lower())).issubset(set(re.findall(r'\w+',text.lower()))):return False
         with self.store.connect() as db:
             self._schema(db)
-            db.execute('INSERT OR REPLACE INTO voice_shortcuts VALUES(?,?,?,?,COALESCE((SELECT uses FROM voice_shortcuts WHERE scope=? AND phrase=?),0),?)',
-                       (scope,text.strip(),fingerprint,json.dumps(plan,sort_keys=True),scope,text.strip(),time.time()))
+            db.execute('INSERT INTO voice_shortcuts(scope,phrase,fingerprint,plan,uses,updated,successes) VALUES(?,?,?,?,0,?,1) '
+                       'ON CONFLICT(scope,phrase) DO UPDATE SET fingerprint=excluded.fingerprint,plan=excluded.plan,updated=excluded.updated,'
+                       'successes=CASE WHEN voice_shortcuts.plan=excluded.plan THEN MIN(10000,voice_shortcuts.successes+1) ELSE 1 END',
+                       (scope,text.strip(),fingerprint,json.dumps(plan,sort_keys=True),time.time()))
             db.execute('DELETE FROM voice_shortcuts WHERE scope=? AND rowid NOT IN (SELECT rowid FROM voice_shortcuts WHERE scope=? ORDER BY updated DESC LIMIT 100)',(scope,scope))
         return True
     def lookup(self,scope,text):
@@ -77,6 +81,6 @@ class CommandLearning:
     def rows(self,scope):
         with self.store.connect() as db:
             self._schema(db)
-            return [dict(r) for r in db.execute('SELECT phrase,uses FROM voice_shortcuts WHERE scope=? ORDER BY updated DESC LIMIT 100',(scope,))]
+            return [dict(r) for r in db.execute('SELECT phrase,uses,successes FROM voice_shortcuts WHERE scope=? ORDER BY updated DESC LIMIT 100',(scope,))]
     def clear(self,scope):
         with self.store.connect() as db:self._schema(db);db.execute('DELETE FROM voice_shortcuts WHERE scope=?',(scope,))

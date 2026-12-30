@@ -43,7 +43,7 @@ class PersonalMemoryTests(unittest.TestCase):
             self.assertEqual(runtime._store.context(new),{'unidentified_voice':True})
             self.assertEqual(runtime.voice_conversation(new,{'state':'uncertain'}),new)
             runtime._pending[old]={'steps':[{'action':'lock','target':''}]}
-            self.assertEqual(runtime.voice_conversation(old,{'state':'uncertain'},'yes'),old)
+            self.assertNotEqual(runtime.voice_conversation(old,{'state':'uncertain'},'yes'),old)
             self.assertNotEqual(runtime.voice_conversation(old,{'state':'uncertain'},'Tell me about my family'),old)
             with self.assertRaisesRegex(ValueError,'uncertain'):
                 runtime._commands.execute({'action':'remember','target':'food: tea'},new)

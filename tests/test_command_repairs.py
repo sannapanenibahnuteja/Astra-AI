@@ -12,6 +12,7 @@ class CommandRepairs(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.runtime = Runtime(self.temp.name)
+        self.addCleanup(self.runtime._semantic_memory.drain)
         self.identity = self.runtime.new_conversation()
 
     def send(self, message):

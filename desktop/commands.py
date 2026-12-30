@@ -123,6 +123,17 @@ class Commands:
     def fast_local(self,text,identity):
         """Exact low-risk speech fast lane; complex/negative requests use reasoning."""
         value=normalize(str(text)).lower()
+        if not re.search(r"\b(?:not|never|don't|except|without|and|then|unless|instead|or)\b",value):
+            context = self.store.context(identity)
+            if self.browser_handle:
+                context['last_window']='Microsoft Edge'
+            edge = browser.parse(normalize(str(text)),context)
+            if edge and (edge['action'] in {'edge_tabs','edge_select_tab','edge_find','edge_navigate','edge_search'}
+                         or (edge['action']=='edge_shortcut' and edge['target']!='close tab')):
+                return browser.validate(edge)
+            if re.fullmatch(r'close (?:all |both |those |these )?(?:you ?tube|github|google)(?: tabs?| pages?)?(?: in (?:microsoft )?edge)?',value) or (
+                    context.get('last_reference')=='tabs' and re.fullmatch(r'close (?:all(?: of them| those)?|both|those|them|the (?:first|second) one)',value)):
+                return self.plan(value,identity)
         fixed={'mute','unmute','mute volume','unmute volume','mute the volume','unmute the volume',
                'volume up','volume down','turn up the volume','turn down the volume',
                'what time is it',"what's the time",'system status','list windows','show open windows',
@@ -366,6 +377,7 @@ class Commands:
             context = self.store.context(identity)
             try: result = browser.execute(command, context, self.browser_handle, getattr(self,'cancel',None))
             finally: self.store.context(identity, context)
+            if action=='edge_select_tab': self.browser_handle=context.get('edge_handle')
             return result
         if action in media.ACTIONS:
             context = self.store.context(identity)

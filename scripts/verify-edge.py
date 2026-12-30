@@ -23,7 +23,7 @@ server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
 threading.Thread(target=server.serve_forever,daemon=True).start()
 exe=Path('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe')
 profile=ROOT/'.cache/edge-verification-profile'
-subprocess.Popen([str(exe),'--user-data-dir='+str(profile),'--no-first-run','--no-default-browser-check','--new-window',f'http://127.0.0.1:{server.server_port}'],creationflags=subprocess.CREATE_NO_WINDOW)
+subprocess.Popen([str(exe),'--user-data-dir='+str(profile),'--guest','--force-renderer-accessibility','--no-first-run','--no-default-browser-check','--new-window',f'http://127.0.0.1:{server.server_port}'],creationflags=subprocess.CREATE_NO_WINDOW)
 handle=None
 try:
     for _ in range(80):
@@ -34,14 +34,16 @@ try:
     context={}; results=[]
     def run(action,target='',value=''):
         time.sleep(.25)
-        result=browser.execute({'action':action,'target':target,'value':value},context,handle)
+        result=browser.execute({'action':action,'target':target,'value':value,'window':'Edge'},context,handle)
         results.append(result); return result
+    run('edge_shortcut','escape')
     observed=run('edge_inspect')
     for _ in range(10):
         if 'Test message' in observed: break
         time.sleep(.5)
         observed=run('edge_inspect')
-    assert 'Test message' in observed, observed
+    if 'Test message' not in observed: print([r['type'] for r in json.loads(observed)['controls']])
+    assert 'Test message' in observed, 'Local fixture controls unavailable.'
     run('edge_fill','Test message','Hello + Bob ^ 50%')
     run('edge_click','Test action')
     assert 'Button worked' in run('edge_inspect')
@@ -51,6 +53,10 @@ try:
     run('edge_shortcut','new tab')
     time.sleep(.5)
     run('edge_select_tab','Bob Edge Verification')
+    tabs=run('edge_tabs')
+    assert 'Bob Edge Verification' in tabs
+    run('edge_select_tab','second')
+    run('edge_select_tab','first')
     run('edge_navigate',f'http://127.0.0.1:{server.server_port}/second')
     for _ in range(20):
         if '/second' in Handler.seen: break

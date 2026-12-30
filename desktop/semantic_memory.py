@@ -6,20 +6,20 @@ import threading
 import urllib.request
 from urllib.parse import urlparse
 
-MODEL='nomic-embed-text:latest'
+from desktop.local_embedding import MODEL_ID as MODEL
 
 
-def embedding(text,url,timeout=.8):
-    parsed=urlparse(url)
-    if parsed.scheme!='http' or parsed.hostname not in ('127.0.0.1','localhost','::1') or parsed.username or parsed.password:
-        raise ValueError('Semantic memory requires local Ollama.')
-    request=urllib.request.Request(url.rstrip('/')+'/api/embed',data=json.dumps({'model':MODEL,'input':text[:3000],'keep_alive':'2m'}).encode(),headers={'Content-Type':'application/json'})
-    with urllib.request.urlopen(request,timeout=timeout) as response:body=json.loads(response.read(300000))
-    vector=body['embeddings'][0]
-    if not isinstance(vector,list) or not 32<=len(vector)<=4096 or any(type(v) not in (int,float) or not math.isfinite(v) for v in vector):raise ValueError('Invalid memory embedding')
-    norm=math.sqrt(sum(v*v for v in vector))
-    if norm<1e-9:raise ValueError('Empty memory embedding')
-    return [v/norm for v in vector]
+def embedding(text,url='',timeout=.8):
+    # Retain the old signature for callers, but never send memory to the chat endpoint.
+    if url:
+        parsed=urlparse(url)
+        if parsed.scheme!='http' or parsed.hostname not in ('127.0.0.1','localhost','::1') or parsed.username or parsed.password:
+            raise ValueError('Semantic memory is local only.')
+    from desktop.local_embedding import embed,ready,warm
+    if not ready():
+        warm()
+        raise RuntimeError("Local memory model is warming; using lexical memory for this turn.")
+    return embed(text)
 
 
 class SemanticMemory:
@@ -61,6 +61,11 @@ class SemanticMemory:
                     db.execute('INSERT OR REPLACE INTO memory_vectors VALUES(?,?,?,?,?)',(scope,fact['key'],digest,MODEL,json.dumps(vector)))
         except Exception:pass
         finally:self.index_lock.release()
+    def drain(self):
+        """Wait for the current bounded index batch before disposing the store."""
+        with self.index_lock:
+            pass
+
     def clear(self,scope):
         self.generation+=1
         with self.store.connect() as db:self._schema(db);db.execute('DELETE FROM memory_vectors WHERE scope=?',(scope,))

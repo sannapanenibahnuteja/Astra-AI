@@ -33,6 +33,8 @@ class ReliabilityTests(unittest.TestCase):
         voice=Voice();self.addCleanup(voice.close);voice.speaker_enabled=True
         voice.expected_reply.arm('Which one?', 'fixture')
         self.assertTrue(voice.filter_voice_trigger(self.answer('open calculator'))['ignored'])
+        self.assertTrue(voice.filter_voice_trigger(self.answer('the second one'))['ignored'])
+        voice.arm_wake(owner='fixture')
         self.assertTrue(voice.filter_voice_trigger(self.answer('the second one'))['expected_reply'])
         self.assertTrue(voice.filter_voice_trigger(self.answer('the second one'))['ignored'])
 

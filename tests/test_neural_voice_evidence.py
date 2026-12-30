@@ -11,6 +11,17 @@ from desktop.interruption import intended_interruption
 
 
 class NeuralSpeechTests(unittest.TestCase):
+    def test_short_impacts_and_high_squeal_veto_even_if_neural_vad_misfires(self):
+        t = np.arange(RATE, dtype=np.float32) / RATE
+        squeal = .14*np.sin(2*np.pi*(680*t+90*t*t))
+        knock = np.zeros_like(t)
+        knock[10000:10500] = .3
+        with patch('faster_whisper.vad.get_speech_timestamps', return_value=[{'start':0,'end':16000}]):
+            for room in ('quiet','balanced','noisy'):
+                for noise in (squeal, knock):
+                    self.assertFalse(interruption_speech(noise,room))
+                self.assertTrue(interruption_speech(self.signal()+knock,room))
+
     def signal(self):
         t = np.arange(RATE, dtype=np.float32) / RATE
         return .03 * np.sin(2 * np.pi * 200 * t)
@@ -131,12 +142,20 @@ class RuntimeLearningBoundaryTests(unittest.TestCase):
         self.root=tempfile.TemporaryDirectory();self.addCleanup(self.root.cleanup)
         self.runtime=Runtime(self.root.name);self.addCleanup(self.runtime._voice.close)
         self.runtime._voice.speaker_enabled=True
+        # Model an enrolled profile, not an identity asserted by the transcript.
+        # Runtime commits the match only if it agrees with the actual capture's
+        # last_speaker and still exists in the enrolled profile registry.
+        self.runtime._voice.speaker.profiles={'owner':Mock()}
+        self.runtime._voice.speaker.active='owner'
 
-    def listen(self,text,**values):
+    def listen(self,text,*,record_match=True,**values):
         turn={'text':text,'confidence':.95,'needs_review':False,
               'speaker':{'state':'matched','profile_id':'owner'},'_speaking_pauses':[1000.]}
-        self.runtime._voice.listen=Mock(return_value={**turn,**values})
-        return self.runtime.listen()
+        turn.update(values)
+        if record_match:
+            self.runtime._voice.last_speaker=dict(turn['speaker'])
+        with patch.object(self.runtime._voice,'listen',return_value=turn):
+            return self.runtime.listen()
 
     def test_unaddressed_matched_voice_does_not_learn_before_trigger_filter(self):
         result=self.listen('open calculator')
@@ -158,6 +177,18 @@ class RuntimeLearningBoundaryTests(unittest.TestCase):
     def test_uncertain_transcript_does_not_learn(self):
         self.listen('Hey Bob open calculator',needs_review=True)
         self.assertFalse(self.runtime._voice.pause_model.profiles)
+
+    def test_removed_profile_cannot_learn_even_with_matching_capture(self):
+        self.runtime._voice.speaker.profiles.clear()
+        result=self.listen('Hey Bob open calculator')
+        self.assertFalse(self.runtime._voice.pause_model.profiles)
+        self.assertEqual(result['speaker']['state'],'uncertain')
+
+    def test_unverified_profile_claim_cannot_learn(self):
+        self.runtime._voice.last_speaker={'state':'uncertain'}
+        result=self.listen('Hey Bob open calculator',record_match=False)
+        self.assertFalse(self.runtime._voice.pause_model.profiles)
+        self.assertEqual(result['speaker']['state'],'uncertain')
 
 
 if __name__ == '__main__':

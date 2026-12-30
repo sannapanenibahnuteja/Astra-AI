@@ -54,9 +54,9 @@ def render(voice, text, rate=0):
         expression=choose(text,options.get('voice_tone','auto'),options.get('voice_expression',True))
         root=getattr(voice,'config_root',None)
         if root and options.get('voice_provider','auto')!='windows':
-            from desktop.speech_output import neural_audio
+            from desktop.speech_output import configured_audio
             try:
-                data=neural_audio(spoken_text(text),root,options.get('neural_voice',''),rate,expression)
+                data=configured_audio(spoken_text(text),root,options.get('neural_voice',''),rate,expression,options.get('voice_provider','auto'))
                 if voice._cancel.is_set(): raise ValueError('Voice stopped.')
                 if data: return base64.b64encode(data).decode()
             except Exception:

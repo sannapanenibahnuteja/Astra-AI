@@ -16,14 +16,15 @@ export default function VoicePicker({ draft, setDraft, invoke }) {
     finally { setBusy(false); }
   };
   return <div>
-    <label>Bob’s voice<select value={provider} onChange={e => setDraft({ ...draft, voice_provider: e.target.value })}>
-      <option value="auto">Automatic · use configured Azure, otherwise Windows</option>
+    <label>Bob’s voice<select value={provider} onChange={e => setDraft({ ...draft, voice_provider: e.target.value, neural_voice: '' })}>
+      <option value="auto">Automatic · offline Kokoro, otherwise Windows</option>
+      <option value="kokoro">Kokoro neural · natural English · offline</option>
       <option value="azure">Azure neural · more natural speech · online</option>
       <option value="windows">Windows · installed voices · offline</option>
     </select></label>
     {provider !== 'windows' && <label>Natural voice<select value={draft.neural_voice || ''} onChange={e => setDraft({ ...draft, neural_voice: e.target.value })}>
-      <option value="">Use voice from Azure configuration</option>
-      {catalog.neural.map(v => <option key={v.id} value={v.id}>{v.label}</option>)}
+      <option value="">Default voice</option>
+      {(provider === 'azure' ? catalog.neural : (catalog.kokoro || [])).map(v => <option key={v.id} value={v.id}>{v.label}</option>)}
     </select></label>}
     <label>{provider === 'windows' ? 'Offline voice' : 'Offline fallback voice'}<select value={draft.windows_voice || ''} onChange={e => setDraft({ ...draft, windows_voice: e.target.value })}>
       <option value="">Windows system default</option>
@@ -32,7 +33,7 @@ export default function VoicePicker({ draft, setDraft, invoke }) {
     <button type="button" className="text-button" disabled={busy} onClick={preview}>{busy ? 'Previewing…' : 'Listen to this voice'}</button>
     <button type="button" className="text-button" disabled={busy} onClick={() => refresh().catch(() => setMessage('Could not refresh voices.'))}>Refresh voices</button>
     <button type="button" className="text-button" disabled={busy} onClick={async () => { const path = await invoke('neural_voice_setup'); if (path) { setMessage(`Edit ${path}: enter your Azure Speech region and key, set enabled to true, then refresh voices.`); await invoke('open_data_folder'); } }}>Set up neural voice</button>
-    <p className="field-help">{message || catalog.error || (catalog.azure_ready ? 'Azure configuration found. Preview to check connectivity and choose your favorite.' : 'Neural voices need Azure Speech: use “Set up neural voice”, fill in region and key, set enabled to true, then refresh. Twilio credentials do not enable Azure voices.')}</p>
+    <p className="field-help">{message || catalog.error || (provider !== 'azure' ? (catalog.kokoro_ready ? 'Offline neural model installed. Preview to choose a voice.' : 'Offline model not installed; automatic mode uses Windows speech.') : (catalog.azure_ready ? 'Azure configuration found. Preview to check connectivity.' : 'Azure requires separate credentials and may incur charges.'))}</p>
     <p className="field-help">Azure sends reply text to Microsoft and may incur charges. Windows speech stays offline. Voice choice also applies to private phone webpage replies; carrier calls use the calling provider’s voice. Stop voice conversation before previewing.</p>
   </div>;
 }

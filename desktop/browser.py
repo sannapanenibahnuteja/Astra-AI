@@ -16,6 +16,53 @@ SHORTCUTS = {'back':'%{LEFT}', 'forward':'%{RIGHT}', 'reload':'{F5}',
 ACTIONS = {'edge_shortcut', 'edge_navigate', 'edge_search', 'edge_find',
            'edge_inspect', 'edge_tabs', 'edge_select_tab', 'edge_close_tab', 'edge_close_tabs', 'edge_click', 'edge_fill'}
 
+ORDINALS = 'first second third fourth fifth sixth seventh eighth ninth tenth'.split()
+
+
+def position(value):
+    value = re.sub(r'^(?:the |tab )| (?:one|tab)$', '', value.casefold().strip())
+    if value == 'last': return -1
+    if value in ORDINALS: return ORDINALS.index(value)
+    if re.fullmatch(r'[1-9]\d?(?:st|nd|rd|th)?', value):
+        return int(re.match(r'\d+', value)[0])-1
+
+
+def choose_tab(rows, target, preferred, context):
+    """Bind a spoken reference to a live accessibility ID, even across monitors."""
+    index = position(target)
+    local = [r for r in rows if r['handle'] == preferred]
+    if index is not None:
+        ref = context.get('tab_reference', {})
+        if ref and time.time()-ref.get('time',0) >= 300:
+            raise ValueError('That list has expired. Ask me to list tabs again.')
+        choices = ref.get('tabs', []) if ref else local or rows
+        if not ref and len({r['handle'] for r in choices}) > 1:
+            raise ValueError('Which Edge window? Say “list tabs” to number them across windows.')
+        if not choices or index >= len(choices):
+            raise ValueError(f'I found {len(choices)} tabs. Which one do you want?')
+        selected = choices[index]
+        if selected not in rows:
+            raise ValueError('That tab changed or closed. Ask me to list tabs again.')
+        return selected
+    from desktop.tab_tasks import matches, canonical_query
+    query = canonical_query(target)
+    exact = [r for r in rows if r['title'].casefold() == query]
+    choices = exact or [r for r in rows if matches(r['title'], query)]
+    if not choices:
+        scores = sorted((SequenceMatcher(None,query,r['title'].casefold()).ratio(),i) for i,r in enumerate(rows))
+        if scores and scores[-1][0]>=.86 and (len(scores)==1 or scores[-1][0]-scores[-2][0]>=.12):
+            return rows[scores[-1][1]]
+        raise ValueError('No open Edge tab matches '+target+'.')
+    if len(choices)>1:
+        context.update(last_window='Microsoft Edge', last_reference='tabs',
+                       tab_reference={'query':query,'tabs':choices[:10],'time':time.time()})
+        raise ValueError('Which tab? '+numbered(choices[:10]))
+    return choices[0]
+
+
+def numbered(rows):
+    return '\n'.join(f"{i}. {r['title'][:140]}" for i,r in enumerate(rows,1))
+
 
 def parse(text, context=None):
     text = text.strip()
@@ -39,7 +86,14 @@ def parse(text, context=None):
         'reset zoom':['reset zoom', 'normal zoom'], 'scroll down':['scroll down', 'page down'],
         'scroll up':['scroll up', 'page up'], 'top':['go to the top', 'top of the page'],
         'bottom':['go to the bottom', 'bottom of the page']}
-    if not scoped: return None
+    if not scoped and not re.search(r'\btabs?\b', clean, re.I): return None
+    if re.fullmatch(r"(?:what(?:'s| is) open in (?:my )?tabs|what tabs (?:are open|do i have open)|show me (?:all )?(?:my |the )?(?:open )?tabs|list all (?:my )?(?:open )?tabs)",clean,re.I):
+        return {'action':'edge_tabs','target':''}
+    if re.fullmatch(r"(?:bring back|restore|reopen) (?:the )?tab (?:i |we )?(?:just )?closed",clean,re.I):
+        return {'action':'edge_shortcut','target':'reopen tab'}
+    follow = re.fullmatch(r'(?:(?:go back to|go to|switch to|show me|select|open) )?(?:the )?(.+?)(?: one| tab)?',clean,re.I)
+    if follow and position(follow[1]) is not None and (re.search(r'\btab\b',clean,re.I) or (context or {}).get('last_reference')=='tabs'):
+        return {'action':'edge_select_tab','target':follow[1]}
     for key, phrases in aliases.items():
         if clean.casefold() in phrases: return {'action':'edge_shortcut', 'target':key}
     if re.fullmatch(r'(?:list|show|read)(?: my| the| all)?(?: open)? tabs', clean, re.I):
@@ -47,7 +101,7 @@ def parse(text, context=None):
     if re.fullmatch(r'(?:inspect|read|describe|show)(?: me)?(?: this| the| current)? page', clean, re.I):
         return {'action':'edge_inspect', 'target':''}
     for action, pattern in [
-        ('edge_select_tab', r'(?:switch to|select|open) (?:the )?(.+?) tab'),
+        ('edge_select_tab', r'(?:switch to|select|open|go back to|go to|bring back|show me) (?:the |my )?(.+?) tab'),
         ('edge_navigate', r'(?:go to|navigate to|visit|open) (\S+\.\S+)'),
         ('edge_search', r'(?:search(?: the web)?(?: for)?|look up|google) (.+)'),
         ('edge_find', r'(?:find|look for) (.+?)(?: on (?:this|the) page)?'),
@@ -162,7 +216,23 @@ def execute(command, context, preferred=None, cancel=None):
             context.pop('last_reference',None)
         context.pop('last_opened_browser',None)
         return result
-    item = select_window(command['window'], preferred or context.get('edge_handle'))
+    selected_tab = None
+    if action in ('edge_tabs','edge_select_tab'):
+        from desktop import tab_tasks
+        rows = tab_tasks.inventory()
+        if command['window']:
+            handle = select_window(command['window'], preferred)['handle']
+            rows = [row for row in rows if row['handle']==handle]
+        if action == 'edge_tabs':
+            if not rows: raise ValueError('No accessible Edge tabs found. Open Edge first.')
+            context.update(last_window='Microsoft Edge',last_reference='tabs',
+                           tab_reference={'query':'*','tabs':rows[:100],'time':time.time()})
+            return numbered(rows[:100])
+        selected_tab = choose_tab(rows,target,preferred or context.get('edge_handle'),context)
+        item = select_window('', selected_tab['handle'])
+        if item['handle'] != selected_tab['handle']: raise ValueError('That Edge window closed.')
+    else:
+        item = select_window(command['window'], preferred or context.get('edge_handle'))
     with windows.com_thread():
         import win32gui
         from pywinauto import Desktop
@@ -174,27 +244,37 @@ def execute(command, context, preferred=None, cancel=None):
             if nodes is None:
                 nodes = [n for n in windows.accessible_descendants(wrapper, depth=20)[:1500] if n.is_visible() and not getattr(n.element_info,'is_password',False)]
             return nodes
-        if action in {'edge_inspect','edge_tabs'}:
+        if action == 'edge_inspect':
             rows = [{'name':n.element_info.name[:250], 'type':n.element_info.control_type} for n in controls()
-                    if n.element_info.name and (action != 'edge_tabs' or n.element_info.control_type == 'TabItem')][:100]
-            if action == 'edge_tabs':
-                from desktop import tab_tasks
-                selected = [row for row in tab_tasks.inventory() if row['handle'] == item['handle']]
-                context.update(last_window='Microsoft Edge', last_reference='tabs', tab_reference={'query':'*','tabs':selected,'time':time.time()})
+                    if n.element_info.name][:100]
             result = json.dumps({'window':item['title'],'controls':rows,'limited':True}, ensure_ascii=False)
         else:
             if win32gui.IsIconic(item['handle']): wrapper.restore()
             wrapper.set_focus()
-            for _ in range(5):
-                if win32gui.GetForegroundWindow() == item['handle']: break
-                time.sleep(.1)
-            if win32gui.GetForegroundWindow() != item['handle']: raise RuntimeError('Edge did not receive focus; no input was sent.')
+            def focused():
+                foreground=win32gui.GetForegroundWindow()
+                if foreground==item['handle']:return True
+                # Edge Find uses an owned popup. Only Escape may dismiss it.
+                return bool(foreground and action=='edge_shortcut' and target=='escape'
+                            and win32gui.GetAncestor(foreground,3)==item['handle'])
+            for attempt in range(20):
+                if focused(): break
+                if attempt==10:wrapper.set_focus()
+                time.sleep(.05)
+            if not focused(): raise RuntimeError('Edge did not receive focus; no input was sent.')
             if action in {'edge_click','edge_select_tab','edge_fill'}:
                 kinds = {'edge_select_tab':{'TabItem'}, 'edge_fill':{'Edit'}, 'edge_click':{'Button','Hyperlink','MenuItem','CheckBox','RadioButton'}}[action]
-                node = match_control([n for n in controls() if n.is_enabled() and n.element_info.control_type in kinds], target, fuzzy=action=='edge_select_tab')
+                if selected_tab:
+                    tabs = [n for n in windows.accessible_descendants(wrapper,control_type='TabItem',depth=15)
+                            if n.is_enabled() and list(n.element_info.runtime_id)==selected_tab['id']]
+                    node = match_control(tabs, selected_tab['title'])
+                else:
+                    node = match_control([n for n in controls() if n.is_enabled() and n.element_info.control_type in kinds], target)
                 if action == 'edge_fill':
+                    node.set_focus()
+                    if not focused(): raise RuntimeError('Edge lost focus before filling the field.')
                     node.iface_value.SetValue(command['value'])
-                    for _ in range(10):
+                    for _ in range(20):
                         if node.iface_value.CurrentValue == command['value']: break
                         time.sleep(.1)
                     if node.iface_value.CurrentValue != command['value']: raise RuntimeError('Edge did not retain the requested field text.')

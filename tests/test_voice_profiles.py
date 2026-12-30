@@ -140,6 +140,7 @@ class VoiceProfileTests(unittest.TestCase):
 
     def test_recognized_user_gets_only_own_details_and_memory_in_prompt(self):
         runtime=Runtime(self.temp.name); self.addCleanup(runtime._voice.close)
+        self.addCleanup(runtime._semantic_memory.drain)
         runtime._voice.speaker=self.bank
         runtime.save_settings({'speaker_enabled':True,'voice_enabled':False})
         a=self.enroll('Alice',[1,0]); b=self.enroll('Ben',[0,1])

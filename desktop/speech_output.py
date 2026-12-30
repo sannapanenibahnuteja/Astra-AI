@@ -25,6 +25,15 @@ def speech_chunks(text, limit=1800):
     if text:yield text
 
 
+def configured_audio(text, root, voice_override='', rate=0, expression='neutral', provider='auto'):
+    if provider == 'azure': return neural_audio(text,root,voice_override,rate,expression)
+    if provider in ('auto','kokoro'):
+        from desktop.local_speech import render,available
+        if available(): return render(text,voice_override,rate,expression)
+        if provider=='kokoro': raise RuntimeError('Offline Kokoro model is not installed.')
+    return None
+
+
 def neural_audio(text, root, voice_override='', rate=0, expression='neutral'):
     path = root/'neural-voice.json'
     if not path.exists(): return None

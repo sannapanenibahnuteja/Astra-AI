@@ -47,8 +47,8 @@ class ChatConnection:
                     async with client.stream('POST', self.url, json=self.payload) as response:
                         if response.status_code != 200:
                             if response.status_code == 404:
-                                raise ValueError('Choose an installed Ollama model in Settings.')
-                            raise ValueError(f'Ollama returned HTTP {response.status_code}.')
+                                raise ValueError('Choose an available model in Settings and check your AI backend.')
+                            raise ValueError(f'AI backend returned HTTP {response.status_code}.')
                         async for line in response.aiter_lines():
                             if self.cancelled.is_set():
                                 break
@@ -57,7 +57,7 @@ class ChatConnection:
             except asyncio.CancelledError:
                 raise
             except httpx.HTTPError:
-                await publish(ConnectionError("Ollama isn't responding. Start Ollama and check your model in Settings."))
+                await publish(ConnectionError("AI backend isn't responding. Start the configured backend and check your model in Settings."))
             except Exception as error:
                 await publish(error)
             finally:

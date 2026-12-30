@@ -34,11 +34,12 @@ class WakePhraseTests(unittest.TestCase):
         self.voice.arm_wake();self.voice._wake_until=0
         self.assertTrue(self.result('Open YouTube')['ignored'])
 
-    def test_followup_permission_only_applies_to_a_live_idle_conversation(self):
+    def test_strict_wake_overrides_legacy_hands_free_setting(self):
         result=dict(text='What about tomorrow?',confidence=.95,needs_review=False)
         self.assertTrue(self.voice.filter_voice_trigger(result,followup=True)['ignored'])
         self.voice._hold=True
-        self.assertEqual(self.voice.filter_voice_trigger(result,followup=True),result)
+        self.voice.audio_options['audio_hands_free_followups']=True
+        self.assertTrue(self.voice.filter_voice_trigger(result,followup=True)['ignored'])
         self.assertTrue(self.voice.filter_voice_trigger(result)['ignored'])
         self.voice.response_active=True
         self.assertTrue(self.voice.filter_voice_trigger(result,followup=True)['ignored'])

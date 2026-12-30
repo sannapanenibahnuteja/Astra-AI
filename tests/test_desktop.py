@@ -20,6 +20,7 @@ class DesktopTests(unittest.TestCase):
         self.identity = self.store.new_conversation()
 
     def tearDown(self):
+        self.runtime._semantic_memory.drain()
         self.temp.cleanup()
 
     def wait(self, job):
@@ -155,13 +156,16 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(result['models'], ['qwen3:8b'])
 
     def test_empty_response_and_connection_failure_are_reported(self):
-        result, _ = self.model("Hello", [{"done": True}])
-        self.assertTrue(result["error"])
-        from urllib.error import URLError
-        with patch("desktop.runtime.ChatConnection") as transport:
-            transport.return_value.stream.side_effect = URLError("offline")
-            result = self.wait(self.runtime.start_chat(self.identity, "Hello again"))
-        self.assertIn("Ollama", result["error"])
+        # This test exercises model transport errors, not Windows Explorer.
+        with patch.object(self.runtime._commands, "capture_explorer"):
+            result, _ = self.model("Hello", [{"done": True}])
+            self.assertTrue(result["error"])
+            from urllib.error import URLError
+            with patch("desktop.runtime.ChatConnection") as transport:
+                transport.return_value.stream.side_effect = URLError("offline")
+                result = self.wait(self.runtime.start_chat(self.identity, "Hello again"))
+        self.assertIn("AI backend isn't responding", result["error"])
+        self.assertIn("subscription bridge", result["error"])
 
     def test_deleted_conversation_removes_history(self):
         self.store.append(self.identity, "user", "hello")

@@ -27,6 +27,7 @@ class CapturedTurn:
     requires_authorization: bool = False
     recognition: dict | None = None
     room_mode: str | None = None
+    stop_identity_audio: tuple | None = None
 
 
 class InterruptionGate:
@@ -243,6 +244,9 @@ class DuplexAudio:
         self.speaker_processor = None
         self.speaker_frames = []
         self.speaker_preroll = deque(maxlen=90)
+        self.stop_preroll = deque(maxlen=90)
+        self.render_history = deque(maxlen=51)
+        self.stop_frames = []
         self.worker = threading.Thread(target=self._work, daemon=True)
 
     def _verified_interrupt(self, audio, serial):
@@ -447,6 +451,9 @@ class DuplexAudio:
                     self.speaker_processor.stream_delay_ms = delay
                     speaker_block = np.clip(self.speaker_processor.process(near,far)*self.input_gain,-.999,.999)
                     self.speaker_preroll.append(speaker_block.copy())
+                    self.render_history.append(far.copy())
+                    offset=min(len(self.render_history)-1,round(delay/10))
+                    self.stop_preroll.append((near.copy(),self.render_history[-1-offset]))
                 self.raw_rms = float(np.sqrt(np.mean(near * near)))
                 self.clean_rms = float(np.sqrt(np.mean(clean * clean)))
                 # Normalize only the VAD input. Keep AEC/reference and captured
@@ -482,8 +489,11 @@ class DuplexAudio:
                 if self.verify_interrupt is not None:
                     if interrupt:
                         self.speaker_frames = list(self.speaker_preroll)[-len(self.detector.frames):]
+                        self.stop_frames = list(self.stop_preroll)[-len(self.detector.frames):]
                     elif was_started:
                         self.speaker_frames.append(speaker_block.copy())
+                        if len(self.stop_frames) <= 600:
+                            self.stop_frames.append(self.stop_preroll[-1])
                 self.on_status(level=min(1, rms * 15), output_level=min(1, float(np.sqrt(np.mean(far * far))) * 10))
                 if interrupt:
                     self.delivery_pending=True
@@ -525,6 +535,10 @@ class DuplexAudio:
                     who=self.speaker_frames[-800:] if self.verify_interrupt else frames
                     self.preview.submit(PreviewFrame(self.turn_serial,np.concatenate(frames),np.concatenate(who),now))
                 if audio is not None:
+                    raw_stop = None
+                    if self.turn_requires_authorization and self.stop_frames and len(self.stop_frames)<=600:
+                        raw_stop = tuple(np.concatenate(channel) for channel in zip(*self.stop_frames))
+                    self.stop_frames = []
                     if self.metrics is not None:self.metrics.timing('endpoint_latency',self.detector.last_silence*10)
                     self.interruption_gate.reset()
                     if self.preview: self.preview.end(self.turn_serial)
@@ -540,7 +554,7 @@ class DuplexAudio:
                     if self.verify_interrupt is not None or self.turn_requires_authorization:
                         speaker_audio = np.concatenate(self.speaker_frames) if self.speaker_frames else audio
                         self.speaker_frames = []
-                        self._submit_focused_turn(CapturedTurn(audio,speaker_audio,self.turn_serial,self.detector.last_pauses,now,self.turn_interruption_ready,self.turn_requires_authorization,room_mode=self.turn_room_mode))
+                        self._submit_focused_turn(CapturedTurn(audio,speaker_audio,self.turn_serial,self.detector.last_pauses,now,self.turn_interruption_ready,self.turn_requires_authorization,room_mode=self.turn_room_mode,stop_identity_audio=raw_stop))
                     else: self._queue_turn(CapturedTurn(audio,audio,self.turn_serial,self.detector.last_pauses,now,self.turn_interruption_ready))
                     self.delivery_pending=False
         except Exception as exc:

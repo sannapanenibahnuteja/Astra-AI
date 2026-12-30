@@ -6,8 +6,12 @@ def facts(message):
     if len(message)>4000 or re.search(r'\b(?:not|never|if|maybe|might|pretend|example|quote|said|password|pin|secret|credit card)\b',message,re.I):
         return []
     results=[]
-    for sentence in re.split(r'[.!?;\n]+',message):
+    for sentence in re.split(r'[!?;\n]+|\.(?=\s|$)',message):
         sentence=sentence.strip()
+        alias=re.fullmatch(r"(?:remember (?:that )?)?(?:file alias|file nickname) ([\w -]{1,60}) (?:is|means) ([^\r\n]{1,200})",sentence,re.I)
+        if alias:
+            results.append(('file alias: '+alias.group(1).strip().casefold(),alias.group(2).strip()))
+            continue
         patterns=[
             ('preferred name',r"(?:my name is|call me) ([\w -]{1,60})"),
             ('favorite {0}',r"my (?:favorite|favourite) (food|drink|color|colour|music|movie|place|restaurant) is (.{1,200})"),

@@ -37,7 +37,7 @@ $info = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizer
 if (!$info) { throw 'Wake words require a Windows English Speech language pack. The microphone button still works without it.' }
 $engine = [System.Speech.Recognition.SpeechRecognitionEngine]::new($info)
 try {
- $choices = [System.Speech.Recognition.Choices]::new([string[]]@('hey bob','okay bob'))
+ $choices = [System.Speech.Recognition.Choices]::new([string[]]@('hey bob','okay bob','ok bob'))
  $builder = [System.Speech.Recognition.GrammarBuilder]::new($choices)
  $builder.Culture = $info.Culture
  $engine.LoadGrammar([System.Speech.Recognition.Grammar]::new($builder))
@@ -72,6 +72,7 @@ class Voice:
         self.metrics = QualityMetrics()
         self._process = None
         self._wake_process = None
+        self._wake_generation = 0
         self._cancel = threading.Event()
         self._finish_enrollment = threading.Event()
         self._verified_samples = deque(maxlen=2)
@@ -98,6 +99,8 @@ class Voice:
         self._interrupt_proofs = {}
         self._delivered_interrupts = {}
         self._wake_until = 0.
+        self._wake_epoch = 0
+        self._wake_owner = None
         self._wake_from_interruption = False
         self.speaker = None
         self.speaker_enabled = False
@@ -139,14 +142,16 @@ class Voice:
 
     def _pause_wake(self):
         with self._lock:
+            self._wake_generation+=1
             if self._wake_process and self._wake_process.poll() is None:
-                self._wake_process.terminate()
+                try:self._wake_process.terminate()
+                except OSError:pass
             self._update(wake='paused' if self._enabled else 'off')
 
     def session(self, active):
         if active and not self._hold:self.arm_wake()
         if not active:
-            self._wake_until=0.
+            self.revoke_wake()
             self.expected_reply.clear()
         self._hold = bool(active)
         if active:
@@ -154,9 +159,7 @@ class Voice:
             root=getattr(self,'config_root',None)
             provider=getattr(self,'voice_options',{}).get('voice_provider','auto')
             if root and provider!='azure':
-                from desktop.voice_choices import ready
-                if provider=='windows' or not ready(root):
-                    threading.Thread(target=self._warm_speech,daemon=True).start()
+                threading.Thread(target=self._warm_speech,daemon=True).start()
         else:
             with self._duplex_lock:
                 if self._duplex:
@@ -184,6 +187,10 @@ class Voice:
     def _warm_speech(self):
         try:
             if not self._closed.is_set():
+                provider=getattr(self,'voice_options',{}).get('voice_provider','auto')
+                if provider in ('auto','kokoro'):
+                    from desktop.local_speech import warm
+                    if warm(): return
                 worker=self._speech_worker(); worker.warm()
                 if self._closed.is_set() or not self._hold: worker.close()
         except Exception: pass  # Rendering retries and surfaces any real failure.
@@ -263,49 +270,78 @@ class Voice:
         if isinstance(getattr(engine,'options',None),dict):engine.options['audio_fast_barge_in'] = False
         engine.response_active = lambda: self.response_active or self.status().get('phase')=='speaking'
 
-    def arm_wake(self, from_interruption=False):
-        self._wake_until=time.monotonic()+8
-        self._wake_from_interruption=bool(from_interruption)
-        self._update(wake_gate='armed')
+    def arm_wake(self, from_interruption=False, owner=None):
+        with self._lock:
+            self._wake_epoch+=1
+            self._wake_owner=owner
+            self._wake_until=time.monotonic()+8
+            self._wake_from_interruption=bool(from_interruption)
+            self._update(wake_gate='armed')
         return True
 
-    def wake_window_open(self):
-        return time.monotonic()<self._wake_until and not self.response_active
-
-    def filter_voice_trigger(self,result,armed=None,followup=False):
-        if not self.audio_options['audio_wake_phrase_only'] or not result.get('text') or result.get('ignored'):return result
-        from desktop.voice_triggers import split_wake,session_stop
-        from desktop.interruption import reply_stop_control
-        wake,payload=split_wake(result['text'])
-        reliable=result.get('confidence',0)>=.80 and not result.get('needs_review',True)
-        if session_stop(result['text']) and reliable:
-            self.expected_reply.clear()
-            self._wake_until=0.
-            return {**result,'text':'stop listening'}
-        if wake and reliable:
-            self.expected_reply.clear()
-            if not payload:
-                self.arm_wake(result.get('interrupted_reply',False))
-                return {**result,'text':'','wake_triggered':True}
+    def revoke_wake(self):
+        with self._lock:
+            self._wake_epoch+=1
             self._wake_until=0.
             self._update(wake_gate='waiting')
-            return {**result,'text':payload}
-        if not self.response_active and self.speaker_enabled and self.expected_reply.accepts(result):
-            return {**result,'expected_reply':True}
-        if (wake or session_stop(result['text'])) and not reliable:
+
+    def wake_window_open(self):
+        with self._lock:
+            return time.monotonic()<self._wake_until and not self.response_active
+
+    def capture_wake_token(self):
+        """Snapshot one capture's permission, invalidated by Stop or rearming."""
+        with self._lock:
+            return (self._wake_epoch,self.wake_window_open())
+
+    def filter_voice_trigger(self,result,armed=None,followup=False):
+        with self._lock:
+            if isinstance(armed,tuple):
+                epoch,allowed=armed
+                if epoch!=self._wake_epoch:
+                    self.metrics.event('stale_voice_capture')
+                    return {**result,'text':'','ignored':True,'trigger_required':True}
+                armed=allowed
+            if not self.audio_options['audio_wake_phrase_only']:return result
+            granted=self.wake_window_open() if armed is None else armed
+            if not result.get('text') or result.get('ignored'):
+                if granted:self.revoke_wake()
+                return result
+            from desktop.voice_triggers import split_wake,session_stop
+            from desktop.interruption import reply_stop_control
+            wake,payload=split_wake(result['text'])
+            reliable=result.get('confidence',0)>=.80 and not result.get('needs_review',True)
+            if session_stop(result['text']) and reliable:
+                self.expected_reply.clear()
+                self.revoke_wake()
+                return {**result,'text':'stop listening'}
+            if wake and reliable:
+                self.expected_reply.clear()
+                if not payload:
+                    self.arm_wake(result.get('interrupted_reply',False),result.get('speaker',{}).get('profile_id'))
+                    return {**result,'text':'','wake_triggered':True}
+                self.revoke_wake()
+                return {**result,'text':payload,'explicitly_addressed':True}
+            # Strict mode means no unsolicited expected-answer shortcut. Even
+            # a matched owner can be answering another person in the room.
+            if (wake or session_stop(result['text'])) and not reliable:
+                self.revoke_wake()
+                return {**result,'text':'','ignored':True,'trigger_required':True}
+            if granted and not self.response_active:
+                owner=self._wake_owner
+                interrupt=self._wake_from_interruption
+                self.revoke_wake()
+                if owner and (result.get('speaker',{}).get('state')!='matched' or result.get('speaker',{}).get('profile_id')!=owner):
+                    self.expected_reply.clear()
+                    return {**result,'text':'','ignored':True,'trigger_required':True}
+                if interrupt and reply_stop_control(result['text']) and reliable:
+                    self.expected_reply.clear()
+                    return {**result,'text':'','interruption_control':'stop_reply'}
+                expected=(self.speaker_enabled and self.expected_reply.accepts(result))
+                self.expected_reply.clear()
+                return {**result,'explicitly_addressed':True,**({'expected_reply':True} if expected else {})}
+            self._update(wake_gate='waiting')
             return {**result,'text':'','ignored':True,'trigger_required':True}
-        # Runtime snapshots permission before capture/decode. A slow ASR must
-        # not expire a command already spoken after an explicit activation.
-        if (self.wake_window_open() if armed is None else armed) and not self.response_active:
-            if self._wake_from_interruption and reply_stop_control(result['text']) and reliable:
-                self._wake_until=0.
-                return {**result,'text':'','interruption_control':'stop_reply'}
-            if not result.get('needs_review') and result.get('confidence',0)>=.65:self._wake_until=0.
-            return result
-        if followup and self._hold and not self.response_active and not wake and not session_stop(result['text']):
-            return result
-        self._update(wake_gate='waiting')
-        return {**result,'text':'','ignored':True,'trigger_required':True}
 
     def _interruption_target(self):
         if not self.speaker_enabled or not self.speaker:return None
@@ -346,11 +382,43 @@ class Voice:
         signature=self._speaker_signature()
         context=self._interrupt_context
         match=self._match_speaker(turn.speaker,48000,owner)
+        # AEC can distort short voiceprints. The alternate channel is identity
+        # evidence only for a stop, never for dictation, redirection or approval.
+        alternate = False
+        raw = getattr(turn,'stop_identity_audio',None)
+        if raw is not None:
+            turn.stop_identity_audio=None
+            if (match.get('state')=='unknown' and not match.get('mixed_speaker_evidence')
+                    and match.get('similarity',0.)>=.3 and len(raw[0])==len(turn.speaker)):
+                from desktop.voice_evidence import aligned_identity
+                evidence=aligned_identity(raw,turn.speaker)
+                if evidence is None:return False
+                match=self._match_speaker(evidence,48000,owner)
+                alternate=True
         if (signature!=self._speaker_signature() or match.get('state')!='matched' or match.get('profile_id')!=owner):
             self.metrics.event('interrupt_speaker_rejected')
             self._update(interruption_state='ignored', interruption_reason='Reply continues: the selected saved voice did not match.')
             return False
-        result=self._decode_interruption(turn,partial)
+        from types import SimpleNamespace
+        # When suppression damaged identity, decode the synchronized AEC
+        # channel directly. This avoids two full Whisper passes on a stop.
+        source=SimpleNamespace(audio=evidence) if alternate else turn
+        result=self._decode_interruption(source,partial)
+        # A suppressed initial syllable may lose "Hey". Retry only an
+        # addressed stop on the second, unsuppressed echo-cancelled channel.
+        from desktop.interruption import reply_stop_control
+        from desktop.voice_triggers import split_wake, explicit_interrupt_trigger
+        text=(result or {}).get('text','')
+        if (not alternate and reply_stop_control(text) and explicit_interrupt_trigger(text)
+                and (not split_wake(text)[0] or result.get('word_confidence_min',1)<.65)
+                and turn.speaker is not turn.audio):
+            retry=self._decode_interruption(SimpleNamespace(audio=turn.speaker),False)
+            if retry and split_wake(retry['text'])[0] and reply_stop_control(retry['text']):
+                result=retry
+        if alternate:
+            text=(result or {}).get('text','')
+            if not (split_wake(text)[0] and reply_stop_control(text)):
+                result=None
         if (not result or not intended_interruption(result.get('text',''),result.get('confidence',0),result.get('needs_review',True),
                                                    require_trigger=True)
                 or result.get('word_confidence_min',result.get('confidence',0)) < .65
@@ -413,37 +481,60 @@ class Voice:
 
     def _wake_loop(self):
         while not self._closed.wait(.25):
-            if not self._enabled or self._hold or self._operation.locked():
-                continue
-            process = self._spawn(WAKE, stdin=subprocess.DEVNULL)
             with self._lock:
-                self._wake_process = process
-                if self._hold or not self._enabled or self._closed.is_set():
-                    process.terminate()
-            self._update(wake='starting')
-            triggered = False
-            for line in process.stdout:
-                if line.strip().lstrip('\ufeff') == 'READY':
-                    self._update(wake='ready', error='')
-                elif line.strip() == 'WAKE':
-                    triggered = True
-            error = process.stderr.read()
-            process.wait()
-            with self._lock:
-                if self._wake_process is process:
-                    self._wake_process = None
-            if triggered and self._enabled and not self._hold and not self._closed.is_set():
-                self.session(True)
-                try:
-                    self._callback()
-                except Exception as exc:
-                    self._update(error=str(exc)[:400])
-                    self.session(False)
-            elif error and not self._hold and self._enabled:
-                self._update(wake='error', error=error.strip()[:400])
-                self._closed.wait(10)
+                if not self._enabled or self._hold or self._operation.locked():continue
+                generation=self._wake_generation
+            process=None
+            try:
+                threshold=max(.75,min(.95,float(self.audio_options.get('audio_wake_threshold',.80))))
+                process=self._spawn(WAKE.replace('Confidence -ge 0.80',f'Confidence -ge {threshold:.2f}'),stdin=subprocess.DEVNULL)
+                with self._lock:
+                    self._wake_process=process
+                    if generation!=self._wake_generation or self._hold or not self._enabled or self._closed.is_set():
+                        process.terminate()
+                    else:self._update(wake='starting')
+                triggered=False
+                for line in process.stdout:
+                    event=line.strip().lstrip('\ufeff')
+                    with self._lock:
+                        if generation!=self._wake_generation:continue
+                        if event=='READY':self._update(wake='ready',error='')
+                        elif event=='WAKE':triggered=True
+                error=process.stderr.read()
+                code=process.wait()
+                accepted=False
+                with self._lock:
+                    if generation==self._wake_generation and self._enabled and not self._hold and not self._closed.is_set() and not self._operation.locked():
+                        if triggered and code==0:
+                            self.session(True)
+                            accepted=True
+                        else:self._update(wake='error',error=(error.strip() or 'Wake listener exited; retrying.')[:400])
+                if accepted:
+                    try:
+                        if self._hold and self._wake_generation==generation+1 and not self._closed.is_set():self._callback()
+                    except Exception as exc:
+                        self._update(error=str(exc)[:400]);self.session(False)
+                elif generation==self._wake_generation and not self._hold and self._enabled:
+                    self._closed.wait(2)
+            except Exception as exc:
+                with self._lock:
+                    if generation==self._wake_generation and self._enabled and not self._hold:
+                        self._update(wake='error',error=('Wake listener retrying: '+str(exc))[:400])
+                self._closed.wait(2)
+            finally:
+                if process is not None:
+                    try:
+                        if process.poll() is None:process.terminate()
+                        process.wait(timeout=2)
+                    except (OSError,subprocess.TimeoutExpired):
+                        try:process.kill();process.wait(timeout=2)
+                        except (OSError,subprocess.TimeoutExpired):pass
+                    with self._lock:
+                        if self._wake_process is process:self._wake_process=None
 
     def stop(self):
+        self._pause_wake()
+        self.revoke_wake()
         self.expected_reply.clear()
         with self._lock:
             self._interrupt_proofs.clear();self._delivered_interrupts.clear()
@@ -590,9 +681,18 @@ class Voice:
             self._update(phase='transcribing', level=0)
             try:
                 from desktop.recognition import Recognizer
+                hints=''
+                provider=getattr(self,'recovery_vocabulary',None)
+                speaker=self.last_speaker
+                if (provider and self.speaker_enabled and self.speaker and speaker.get('state')=='matched'
+                        and speaker.get('profile_id') in self.speaker.profiles):
+                    snapshot=dict(speaker)
+                    def hints():
+                        if self._cancel.is_set():return ''
+                        return provider(snapshot)
                 result=Recognizer().decode(self._model,audio,self._cancel,self._retry_audio,
                     vocabulary=getattr(self,'vocabulary',''),room_mode=room_mode or self.audio_options['audio_room_mode'],
-                    allow_retry=allow_retry)
+                    allow_retry=allow_retry,recovery_hints=hints)
                 self._update(voice_notice='' if result.get('text') else result.get('message',''))
                 return result
             finally:
@@ -620,12 +720,16 @@ class Voice:
     def _retry_audio(audio):
         if audio is None: return None
         import numpy as np
-        from faster_whisper.audio import decode_audio
         from desktop.duplex_audio import acoustic_speech
-        if hasattr(audio, 'seek'): audio.seek(0)
-        samples = audio if isinstance(audio, np.ndarray) else decode_audio(audio, sampling_rate=16000)
-        samples = np.asarray(samples, dtype=np.float32).flatten()[:16000*20]
-        if not np.isfinite(samples).all(): return None
+        if isinstance(audio, np.ndarray):
+            samples = audio
+        else:
+            from faster_whisper.audio import decode_audio
+            if hasattr(audio, 'seek'): audio.seek(0)
+            samples = decode_audio(audio, sampling_rate=16000)
+        samples = np.asarray(samples, dtype=np.float32)
+        # Never retry a truncated command: a correction or negation may be last.
+        if samples.ndim != 1 or not 1600 <= len(samples) <= 16000*31 or not np.isfinite(samples).all(): return None
         frames = samples[:len(samples)//320*320].reshape(-1,320)
         voiced = sum(float(np.sqrt(np.mean(frame*frame))) >= .0004 and acoustic_speech(frame) for frame in frames)
         return samples if voiced >= 15 else None
@@ -635,12 +739,12 @@ class Voice:
             if serial is None or serial == self._release_serial:
                 self._model = None
 
-    def _neural_render(self, text, config_root, voice_override='', rate=0, expression='neutral'):
-        from desktop.speech_output import neural_audio
+    def _neural_render(self, text, config_root, voice_override='', rate=0, expression='neutral', provider='auto'):
+        from desktop.speech_output import configured_audio
         result = queue.Queue(maxsize=1)
         def render():
             try:
-                result.put((neural_audio(text, config_root, voice_override, rate,expression), None))
+                result.put((configured_audio(text, config_root, voice_override, rate,expression,provider), None))
             except Exception as exc:
                 result.put((None, exc))
         threading.Thread(target=render, daemon=True).start()
@@ -688,7 +792,7 @@ class Voice:
                     return item[2]
         return None
 
-    def _recognize_speaker(self, result, audio, rate, enrollment, identity_test=False):
+    def _recognize_speaker(self, result, audio, rate, enrollment, identity_test=False, select=True):
         if self._cancel.is_set(): return {'text':'', 'confidence':0}
         if self.speaker_enabled and not self.speaker and enrollment is None:
             return {'text':'','confidence':0,'needs_review':False,'ignored':True,'speaker':{'state':'unavailable','message':'Enroll your voice in Settings before using saved-voice listening.'}}
@@ -699,19 +803,49 @@ class Voice:
                 return {'enrollment':self.speaker.enroll(enrollment, audio, rate)}
             focus=(self.speaker_focus or '*') if self.speaker_enabled and not identity_test else ''
             self._update(phase='verifying')
-            self.last_speaker = (self._verified_match(audio) or self._match_speaker(audio, rate, focus if focus!='*' else None)) if focus else self.speaker.identify(audio, rate)
+            self.last_speaker = (self._verified_match(audio) or self._match_speaker(audio, rate, focus if focus!='*' else None)) if focus else self.speaker.identify(audio, rate, select=select and not identity_test)
             if focus:
                 if self.last_speaker.get('state')!='matched' or (focus!='*' and self.last_speaker.get('profile_id')!=focus):
                     reason = self.last_speaker.get('message') or 'No confident saved-voice match.'
                     self.last_speaker={'state':'ignored','message':reason + ' Say a longer sentence, or test your voice profile in Settings.'}
                     self._update(speaker=self.last_speaker)
                     return {'text':'','confidence':0,'needs_review':False,'ignored':True,'speaker':dict(self.last_speaker)}
-                self.speaker.active=self.last_speaker['profile_id']
+                if select and not identity_test:self.speaker.active=self.last_speaker['profile_id']
             result['speaker'] = dict(self.last_speaker)
             self._update(speaker=self.last_speaker)
         return result
 
+    def commit_captured_speaker(self, result):
+        """Select a profile only after wake, attention and transcript checks.
+
+        Speaker identification is not authorization for sensitive actions.
+        Failed and ambient captures must not select another memory space.
+        """
+        if not self.speaker_enabled or not self.speaker:
+            return result
+        match=result.get('speaker',{})
+        with self._lock:
+            if (not self._cancel.is_set() and not result.get('ignored')
+                    and result.get('text','').strip() and not result.get('needs_review',True)
+                    and result.get('confidence',0)>=.65 and match==self.last_speaker
+                    and match.get('state')=='matched' and match.get('profile_id') in self.speaker.profiles):
+                self.speaker.active=match['profile_id']
+                return result
+            # Retain the previous selected profile, but revoke this capture's
+            # identity proof so a later chat cannot reuse it.
+            self.last_speaker={'state':'uncertain'}
+            self._update(speaker=self.last_speaker)
+            if match.get('state')=='matched':
+                return {**result,'speaker':dict(self.last_speaker)}
+            return result
+
     def listen(self, language='en-US', phrases=None, enrollment=None, identity_test=False, idle_timeout=8):
+        from desktop.volume_focus import capture_volume_focus
+        enabled=(self.audio_options.get('audio_background_ducking',True) and not identity_test and enrollment is None)
+        with capture_volume_focus(enabled=enabled, report=lambda status: self._update(background_audio=status)):
+            return self._listen_impl(language, phrases, enrollment, identity_test, idle_timeout)
+
+    def _listen_impl(self, language='en-US', phrases=None, enrollment=None, identity_test=False, idle_timeout=8):
         self.last_speaker = {'state':'disabled' if not self.speaker_enabled else 'uncertain'}
         engine = None if enrollment is not None else self._ensure_duplex()
         if engine:
@@ -734,7 +868,7 @@ class Voice:
                     audio = audio.audio if isinstance(audio,CapturedTurn) else audio
                     self.capture_trace.transition('VERIFYING')
                     speaker_started=time.monotonic()
-                    result = self._recognize_speaker({}, original_audio, 48000, enrollment, identity_test)
+                    result = self._recognize_speaker({}, original_audio, 48000, enrollment, identity_test, select=False)
                     self.metrics.timing('speaker_detection_latency',(time.monotonic()-speaker_started)*1000)
                     if (self.target_extractor is not None and result.get('speaker',{}).get('state')=='matched'
                             and not identity_test and enrollment is None):
@@ -862,7 +996,7 @@ class Voice:
                 wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(rate); wav.writeframes(pcm.tobytes())
             buffer.seek(0)
             self._update(phase='processing' if enrollment is not None else 'verifying')
-            result = self._recognize_speaker({}, np.concatenate(frames), rate, enrollment, identity_test)
+            result = self._recognize_speaker({}, np.concatenate(frames), rate, enrollment, identity_test, select=False)
             if not result.get('ignored') and enrollment is None and not identity_test:
                 result.update(self.transcribe(buffer))
             return {'text': '', 'confidence': 0} if self._cancel.is_set() else result
@@ -888,18 +1022,18 @@ class Voice:
                 if engine and engine.last_interrupted_serial > engine.acknowledged_serial:
                     return False
                 from desktop.speech_output import speech_chunks
-                for part in speech_chunks(text):
+                for part in speech_chunks(text, limit=240 if options.get('voice_provider','auto') in ('auto','kokoro') else 1800):
                     render_started=time.monotonic()
                     if self._cancel.is_set() or self._speech_interrupted.is_set():return False
                     data = None
                     if config_root and options.get('voice_provider','auto') != 'windows':
                         try:
-                            data = self._neural_render(part, config_root, options.get('neural_voice',''), rate,options.get('expression','neutral'))
-                            if not data and options.get('strict'): raise RuntimeError('Configure Azure Speech before previewing a neural voice.')
+                            data = self._neural_render(part, config_root, options.get('neural_voice',''), rate,options.get('expression','neutral'),options.get('voice_provider','auto'))
+                            if not data and options.get('strict'): raise RuntimeError('Selected neural voice is unavailable.')
                             if self._cancel.is_set() or self._speech_interrupted.is_set(): return False
                         except Exception:
-                            if options.get('strict'): raise RuntimeError('Azure preview failed. Configure Azure Speech and check the region, key and connectivity.') from None
-                            self._update(error='Neural voice unavailable; using the Windows voice. Check neural-voice.json.')
+                            if options.get('strict'): raise RuntimeError('Selected neural voice failed. Check the installed local model or explicit Azure configuration.') from None
+                            self._update(error='Neural voice unavailable; using offline Windows speech.')
                     if self._cancel.is_set() or self._speech_interrupted.is_set(): return False
                     if not data:
                         worker=self._speech_worker()

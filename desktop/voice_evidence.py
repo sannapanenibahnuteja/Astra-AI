@@ -7,6 +7,42 @@ No samples or transcripts are retained by this module.
 import numpy as np
 
 
+def aligned_identity(raw, cleaned):
+    """Exclude playback-only pre-roll and endpoint silence from the voiceprint."""
+    raw, reference = raw
+    if len(raw)!=len(cleaned) or len(raw)<48000*.65 or len(raw)%480:
+        return None
+    levels=np.sqrt(np.mean(cleaned.reshape(-1,480)**2,axis=1))
+    active=np.flatnonzero(levels>max(.0002,float(levels.max())*.06))
+    if not len(active):return None
+    # Remove only a coherent direct playback component. An unreliable
+    # alignment must never increase the voiceprint's playback contamination.
+    power=float(reference@reference)
+    if power>1e-6:
+        gain=float(raw@reference)/power
+        if 0<gain<2:
+            raw=raw-reference*gain
+    return raw[max(0,active[0]-8)*480:(active[-1]+9)*480]
+
+
+def mechanical_only(samples):
+    """Veto isolated impacts and sustained narrow squeals at 16 kHz.
+
+    Use the whole candidate so a tap beside a spoken request is harmless.
+    Never use this heuristic as positive evidence of speech.
+    """
+    frames = samples[:len(samples)//320*320].reshape(-1,320)
+    power = np.var(frames, axis=1)
+    active = frames[power > max(1e-8, float(np.median(power))*.05)]
+    if len(active) < 10:
+        return True
+    spectrum = abs(np.fft.rfft(active * np.hanning(320), axis=1))**2
+    peaks = spectrum.argmax(axis=1)
+    narrow = np.abs(np.arange(spectrum.shape[1]) - peaks[:,None]) <= 1
+    tonal = (spectrum*narrow).sum(axis=1) > .96*spectrum.sum(axis=1)
+    return bool(np.mean(tonal & (peaks >= 8)) > .90)
+
+
 def interruption_speech(audio, room_mode='balanced'):
     from desktop.audio_pipeline import recognition_samples
     samples = np.asarray(audio, dtype=np.float32).reshape(-1)
@@ -19,6 +55,8 @@ def interruption_speech(audio, room_mode='balanced'):
     rms = float(np.sqrt(np.mean(samples * samples)))
     quiet = room_mode == 'quiet'
     if rms < (.00012 if quiet else .0002):
+        return False
+    if mechanical_only(samples):
         return False
     # Bound normalization: quiet consonants remain useful, tiny residual sound
     # does not become a loud signal. The acoustic gate is separately mandatory.

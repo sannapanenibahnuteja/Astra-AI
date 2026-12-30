@@ -29,9 +29,10 @@ def ready(root):
     except (OSError,ValueError): return False
 
 def validate(values):
-    if 'voice_provider' in values and values['voice_provider'] not in ('auto','windows','azure'):
-        raise ValueError('Choose automatic, Windows or Azure speech.')
-    if 'neural_voice' in values and values['neural_voice'] not in ('',*[v['id'] for v in NEURAL]):
+    from desktop.local_speech import VOICES
+    if 'voice_provider' in values and values['voice_provider'] not in ('auto','windows','azure','kokoro'):
+        raise ValueError('Choose automatic, local Kokoro, Windows or Azure speech.')
+    if 'neural_voice' in values and values['neural_voice'] not in ('',*VOICES,*[v['id'] for v in NEURAL]):
         raise ValueError('Choose an available neural voice.')
     if 'windows_voice' in values:
         name=values['windows_voice']

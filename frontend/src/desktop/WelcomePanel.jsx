@@ -6,6 +6,8 @@ const examples = [
   ['Your first action', 'Open calculator', 'Check that the window actually opens.'],
   ['A useful memory', 'Remember that I prefer concise explanations', 'Review or delete the saved fact in Memory.'],
   ['A little less effort', 'Open YouTube', 'Use a website even without a desktop app.'],
+  ['Explore Edge', 'What tabs do I have open?', 'Open Edge first. Then try “Go back to the second one.”'],
+  ['Your inbox', 'Summarize my unread emails', 'Connect Gmail in Settings → Email & messages first.'],
   ['Think together', 'Help me plan a focused morning', 'Local conversation uses the model selected in Settings.'],
 ];
 
@@ -37,8 +39,8 @@ export default function WelcomePanel({ invoke, onSettings, prepareCommand }) {
 
   return <div className="page-content welcome-page">
     <div className="eyebrow">YOUR STARTING POINT</div>
-    <h1>Less setup.<br /><span>More possibility.</span></h1>
-    <p className="welcome-intro">Make Bob yours, check the essentials, then try something useful.</p>
+    <h1>Start here.<br /><span>Try one request.</span></h1>
+    <p className="welcome-intro">Click the orb to talk or type below the chat. When you see a preview, say “yes” to approve or “cancel” to leave it alone.</p>
     <section className="glass-card welcome-health" aria-busy={loading}>
       <div className="welcome-heading"><div><h2>Ready when you are</h2><p aria-live="polite">{loading ? 'Checking setup…' : report ? `${report.ready_count} of ${report.required_count} essentials available` : 'Check your local setup'}</p></div>
         <button className="secondary-button" onClick={refresh} disabled={loading}><RefreshCw size={15} />Check again</button></div>

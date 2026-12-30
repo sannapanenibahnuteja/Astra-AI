@@ -80,7 +80,7 @@ class Store:
                   "onboarding_done": False,
                   "screen_enabled": False,
                   "finance_enabled": False, "finance_currency": "INR",
-                  "web_enabled":False,"command_learning":False,"semantic_memory":False,
+                  "web_enabled":False,"command_learning":False,"semantic_memory":True,
                   "voice_expression":True,"voice_tone":"auto",
                   "location_enabled": False,
                   "speaker_enabled": False,
@@ -88,7 +88,7 @@ class Store:
                   "conversation_memory": True,
                   "speaker_match_mode": "balanced",
                   "microphone_calibration": {},
-                  "keep_alive": "2m", "context_size": 4096}
+                  "keep_alive": "2m", "context_size": 8192}
         from desktop.audio_pipeline import DEFAULT_AUDIO
         result.update(DEFAULT_AUDIO, autonomy_level=3)
         from desktop.appearance import DEFAULTS

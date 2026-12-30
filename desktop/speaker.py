@@ -259,10 +259,51 @@ class SpeakerProfiles:
                 profile.threshold = self.threshold
                 result = profile.identify(audio, rate, _vector=vector, _seconds=seconds)
                 if result.get('state') == 'matched':
+                    if self._mixed_speaker_evidence(audio,rate,seconds,identity):
+                        return {'state':'uncertain','name':'','message':'More than one enrolled voice may be present. Please speak one at a time.', 'mixed_speaker_evidence':True}
                     return {**result, 'profile_id':identity, 'profile_changed':False}
                 return result
             except Exception:
                 return {'state':'uncertain', 'message':'The focused voice could not be verified.'}
+
+    def _rank(self, audio, rate, vector, seconds):
+        ranked=[]
+        for key,profile in self.profiles.items():
+            profile.threshold=self.threshold
+            result=profile.identify(audio,rate,_vector=vector,_seconds=seconds)
+            ranked.append((result.get('similarity',-1),key,result))
+        return sorted(ranked,key=lambda x:x[0],reverse=True)
+
+    @staticmethod
+    def _clear_match(ranked):
+        if not ranked:return None
+        score,key,result=ranked[0]
+        if result['state']=='matched' and (len(ranked)<2 or score-ranked[1][0]>=.04):
+            return key
+        return None
+
+    def _mixed_speaker_evidence(self,audio,rate,seconds,expected):
+        """Conservative check for sequential changes of enrolled speaker.
+
+        Not source separation: do not claim to detect unknown/overlapping voices.
+        Bounded to two additional embeddings on longer multi-profile captures.
+        Short ordinary requests retain the original single-embedding path.
+        """
+        if len(self.profiles)<2 or seconds<6:return False
+        samples=np.asarray(audio,dtype=np.float32).flatten()
+        width=int(rate*3)
+        if len(samples)<width*2:return False
+        for chunk in (samples[:width],samples[-width:]):
+            try:
+                _,duration=prepare_audio(chunk,rate)
+                if duration<1.5:continue
+                vector=self.extractor.embedding(chunk,rate)
+                other=self._clear_match(self._rank(chunk,rate,vector,duration))
+                if other is not None and other!=expected:return True
+            except (ValueError,RuntimeError):
+                # Inconclusive chunk is not proof of another speaker.
+                continue
+        return False
 
     def identify(self,audio,rate,select=True):
         with self.lock:
@@ -270,14 +311,11 @@ class SpeakerProfiles:
             try:
                 _,seconds=prepare_audio(audio,rate)
                 vector=self.extractor.embedding(audio,rate)
-                ranked=[]
-                for key,profile in self.profiles.items():
-                    profile.threshold=self.threshold
-                    result=profile.identify(audio,rate,_vector=vector,_seconds=seconds)
-                    ranked.append((result.get('similarity',-1),key,result))
-                ranked.sort(key=lambda x:x[0],reverse=True)
+                ranked=self._rank(audio,rate,vector,seconds)
                 score,key,result=ranked[0]
-                if result['state']=='matched' and (len(ranked)<2 or score-ranked[1][0]>=.04):
+                if self._clear_match(ranked) is not None:
+                    if self._mixed_speaker_evidence(audio,rate,seconds,key):
+                        return {'state':'uncertain','name':'','message':'More than one enrolled voice may be present. Please speak one at a time.', 'mixed_speaker_evidence':True}
                     changed=self.active!=key
                     if select: self.active=key
                     return {**result,'profile_id':key,'profile_changed':changed}
