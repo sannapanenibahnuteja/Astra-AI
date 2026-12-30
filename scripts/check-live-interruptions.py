@@ -41,11 +41,16 @@ def complete(stage,result,error):
     output.parent.mkdir(parents=True,exist_ok=True)
     output.write_text(json.dumps(report),encoding='utf-8')
     if error:status.set(error);return
-    status.set(' · '.join(k.title()+(' passed' if v['passed'] else ' failed') for k,v in report.items())+'\n'+
-               ('Now click Test my voice.' if stage=='noise' and result['passed'] else result['reason'] or 'No verified speech detected.'))
+    if all(report.get(key,{}).get('passed') for key in ('noise','voice')):
+        hint='Both tests passed. You can close this window.'
+    elif result['passed']:
+        hint='Now click Test my voice.' if stage=='noise' else 'Now click Test room noise.'
+    else:
+        hint=result['reason'] or 'No verified speech detected.'
+    status.set(' · '.join(k.title()+(' passed' if v['passed'] else ' failed') for k,v in report.items())+'\n'+hint)
 def start(stage):
     if not people:return
-    if stage=='noise':report.clear()
+    report.pop(stage,None)
     owner=people[picker.current()]['id']
     picker.configure(state='disabled')
     for button in buttons.winfo_children():button.configure(state='disabled')
